@@ -139,6 +139,85 @@ test('title records survive a warm reopen without retaining source text in obser
   assert.equal(reopened.session().title, '20260101-Synthetic title');
 });
 
+test('full verification catches an interior rewrite after a boundary-only append without decoding unchanged history', async (t) => {
+  const records = Array.from({ length: 1000 }, (_, i) => ({ ...msg(`proof-${i}`, i ? `proof-${i - 1}` : null, `Synthetic evidence ${i} ` + 'x'.repeat(256)), proofFixture: true }));
+  const { path, reader } = setup(t, records);
+  await reader.refresh({ verify: 'full' });
+  const parse = JSON.parse, decoded = [];
+  JSON.parse = (...args) => { const value = parse(...args); if (value?.proofFixture) decoded.push(value.id); return value; };
+  t.after(() => { JSON.parse = parse; });
+  await reader.refresh({ verify: 'full' });
+  assert.deepEqual(decoded, [], 'a full digest proof does not decode old native rows');
+  const tail = { ...msg('proof-tail', 'proof-999'), proofFixture: true };
+  appendFileSync(path, line(tail));
+  assert.equal((await reader.refresh({ verify: 'boundary' })).reset, false);
+  assert.deepEqual(decoded, ['proof-tail']); decoded.length = 0;
+  // Outside both boundary samples. Growth makes this indistinguishable from an append to cheap readers.
+  records[100].message.content[0].text = records[100].message.content[0].text.replace('evidence', 'redacted');
+  writeFileSync(path, [header, ...records, tail, msg('proof-next', 'proof-tail')].map(line).join(''));
+  assert.equal((await reader.refresh({ verify: 'boundary' })).reset, false);
+  const verified = await reader.refresh({ verify: 'full' });
+  assert.equal(verified.reset, true, 'exact proof must reject an unchanged-boundary interior rewrite');
+  assert.equal(reader.entry('proof-100', { full: true }).blocks[0].text, records[100].message.content[0].text);
+  const before = reader.info().version;
+  await reader.refresh({ force: true });
+  assert.equal(reader.info().version, before, 'verified repair equals the forced replay oracle');
+});
+
+test('verification cursor respects byte allowances across line fragments and rejects intervening source changes', async (t) => {
+  const { path, reader } = setup(t, [msg('large', null, 'synthetic '.repeat(20000))]);
+  await reader.refresh({ verify: 'full' });
+  const cursor = reader.startVerification();
+  let total = 0, result;
+  do {
+    result = cursor.step(7777);
+    assert.ok(result.bytesRead <= 7777); total += result.bytesRead;
+  } while (result.kind === 'pending');
+  assert.equal(result.kind, 'matched');
+  assert.equal(total, reader.info().bytes);
+  const changed = reader.startVerification();
+  assert.equal(changed.step(100).kind, 'pending');
+  appendFileSync(path, line(msg('next', 'large')));
+  assert.equal(changed.step(100).kind, 'changed');
+  const cancelled = reader.startVerification(); cancelled.close();
+  assert.throws(() => cancelled.step(100), /closed/);
+});
+
+test('repair cursor budgets ingestion and projection reads and cancellation leaves the last committed index', async (t) => {
+  const { path, reader } = setup(t, [msg('large', null, 'synthetic '.repeat(20000))]);
+  await reader.refresh({ verify: 'full' });
+  const before = reader.info().version, visited = [];
+  appendFileSync(path, line(msg('next', 'large')));
+  const cancelled = reader.startRepair(({ entry }) => visited.push(entry.id));
+  assert.equal((await cancelled.step(1111)).kind, 'pending');
+  await cancelled.close();
+  assert.equal(reader.info().version, before);
+  assert.deepEqual(visited, []);
+  const repaired = reader.startRepair(({ entry }) => visited.push(entry.id));
+  let total = 0, result;
+  do {
+    result = await repaired.step(7777);
+    assert.ok(result.bytesRead <= 7777); total += result.bytesRead;
+  } while (result.kind === 'pending');
+  assert.equal(result.kind, 'done');
+  assert.deepEqual(visited, ['large', 'next']);
+  assert.ok(total > 2 * reader.info().bytes, 'both native ingestion and full projection visit consume quota, including boundary reads');
+  const version = reader.info().version;
+  await reader.refresh({ force: true });
+  assert.equal(reader.info().version, version);
+});
+
+test('prefix witnesses admit appends but reject replaced active ancestors even when the old tip ID remains', async (t) => {
+  const { path, reader } = setup(t, [msg('a', null), msg('b', 'a')]);
+  await reader.refresh({ verify: 'full' });
+  const prefix = reader.witness();
+  appendFileSync(path, line(msg('c', 'b')));
+  assert.equal((await reader.refresh({ verify: 'full', expectedPrefix: prefix })).extendsExpected, true);
+  appendFileSync(path, line(msg('a', null, 'replaced ancestor')) + line(msg('d', 'c')));
+  assert.equal((await reader.refresh({ verify: 'full', expectedPrefix: prefix })).extendsExpected, false);
+  assert.equal(reader.entry('b').id, 'b');
+});
+
 test('range index identity cannot reuse another Hosts citations', async (t) => {
   const { path, indexPath, reader } = setup(t, [msg('a', null)]);
   await reader.refresh(); reader.close();
