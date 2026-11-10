@@ -39,6 +39,24 @@ async function parity(path, reader) {
   return ids;
 }
 
+for (const cut of ['force', 'missing-index', 'rebuilt-fork']) test(`prefix witness uses authoritative ancestry after ${cut}`, async (t) => {
+  const { path, indexPath, reader } = setup(t, [msg('a', null), msg('b', 'a')]);
+  await reader.refresh({ verify: 'full' });
+  const expectedPrefix = reader.witness(), version = reader.info().version;
+  if (cut === 'force') {
+    assert.equal((await reader.refresh({ force: true, verify: 'full', expectedPrefix })).extendsExpected, true);
+    assert.equal(reader.info().version, version); return;
+  }
+  reader.close(); rmSync(indexPath);
+  if (cut === 'rebuilt-fork') appendFileSync(path, line(msg('fork', 'a')));
+  const reopened = openPiSessionRange(path, { host: 'example', indexPath });
+  try {
+    if (cut === 'rebuilt-fork') await reopened.refresh({ verify: 'full' });
+    assert.equal((await reopened.refresh({ verify: 'full', expectedPrefix })).extendsExpected, cut !== 'rebuilt-fork');
+    assert.deepEqual(reopened.page().entries.map(e => e.id), cut === 'rebuilt-fork' ? ['a', 'fork'] : ['a', 'b']);
+  } finally { reopened.close(); }
+});
+
 test('range ancestry survives an append whose parent is outside the newest 400 entries', async (t) => {
   const records = Array.from({ length: 650 }, (_, i) => msg(`e${i}`, i ? `e${i - 1}` : null));
   const { path, reader } = setup(t, records);
