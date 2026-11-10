@@ -131,7 +131,9 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
   function witness() {
     assertOpen();
     if (!meta) throw new Error('Refresh the reader first');
-    return JSON.stringify({ path, host, dev: meta.dev, ino: meta.ino, offset: meta.offset, digest: meta.digest, branchRevision: meta.branchRevision });
+    const tip = meta.state.reader.tip;
+    return JSON.stringify({ path, host, dev: meta.dev, ino: meta.ino, offset: meta.offset, digest: meta.digest,
+      tip: tip == null ? null : { id: tip, offset: Number(node.get(tip).start) } });
   }
 
   async function refresh({ force = false, verify, expectedPrefix } = {}, readProvider) {
@@ -141,7 +143,18 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
     const expected = expectedPrefix === undefined ? undefined : JSON.parse(expectedPrefix);
     if (expected && (verify !== 'full' || expected.path !== path || expected.host !== host || !Number.isSafeInteger(expected.offset) || expected.offset < 0 || typeof expected.digest !== 'string')) throw new Error('Invalid prefix witness');
     let provedExpected = false;
-    const extendsExpected = () => expected === undefined ? undefined : provedExpected && meta.dev === expected.dev && meta.ino === expected.ino && meta.branchRevision === expected.branchRevision;
+    const extendsExpected = () => {
+      if (expected === undefined) return undefined;
+      if (!provedExpected || meta.dev !== expected.dev || meta.ino !== expected.ino) return false;
+      if (expected.tip === null) return true;
+      if (!expected.tip || typeof expected.tip.id !== 'string') return false;
+      const tip = db.prepare('SELECT b.position, n.start FROM branch b JOIN nodes n ON n.id=b.id WHERE b.id=?').get(expected.tip.id);
+      if (!tip || Number(tip.start) !== expected.tip.offset) return false;
+      // Every ancestor must still name its original record inside the proved bytes.
+      // Rebuildable index generations cannot prove or disprove source ancestry.
+      return !db.prepare(`SELECT 1 FROM branch b JOIN nodes n ON n.id=b.id
+        WHERE b.position<=? AND n.start+n.length>=? LIMIT 1`).get(tip.position, expected.offset);
+    };
     refreshing = true;
     let fd;
     try {
@@ -186,6 +199,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
             const raw = buf.subarray(start, nl);
             next.digest = createHash('sha256').update(next.digest).update(buf.subarray(start, nl + 1)).digest('hex');
             next.offset = base + nl + 1;
+            if (next.offset === expected?.offset) provedExpected = next.digest === expected.digest;
             let o;
             try { o = JSON.parse(raw.toString('utf8')); } catch { if (raw.length) next.invalidLines++; continue; }
             if (o.type === 'session') next.header = { parentSession: o.parentSession ?? null, timestamp: o.timestamp ?? null };
@@ -206,7 +220,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
           await new Promise((resolve) => setImmediate(resolve));
         }
         if (branchChanged) next.branch = rebuild(next.state.reader.tip);
-        next.branchRevision = (meta?.branchRevision ?? 0) + (branchChanged ? 1 : 0);
+        delete next.branchRevision;
         const n = Math.min(next.offset, SAMPLE), head = Math.min(next.offset, 4096), tail = Math.min(next.offset, CHUNK);
         next.sample = hash(Buffer.concat([await read(0, n), await read(next.offset - n, n)]));
         next.boundary = { head: hash(await read(0, head)), tail: hash(await read(next.offset - tail, tail)) };
