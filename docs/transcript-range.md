@@ -14,9 +14,25 @@ full entry request    -> one exact byte range in native source
 
 `openPiSessionRange(path, { host, indexPath, previewChars: 2048 })` returns:
 
-- `refresh({ force: false })`: ingest complete appended lines, or rebuild on
-  shrink, inode change, changed same-size file, or prefix-sample mismatch.
-  Await it before reading changes. A failed scan rolls back its transaction.
+- `refresh({ force: false, verify, expectedPrefix })`: ingest complete appended
+  lines or rebuild an invalid prefix. Omit `verify` for the original sample
+  policy. `boundary` checks device/inode, a 4 KiB head and a 64 KiB old tail.
+  `full` hashes every committed line before reuse without decoding old JSON.
+  `force` rebuilds the index. Await refresh before reading changes. A failed
+  scan rolls back its transaction. `reset` reports incompatible ancestry;
+  `replayed` reports full ingestion. `extendsExpected` reports witness validity.
+- `witness()`: return an opaque source-prefix condition. Pass it as
+  `expectedPrefix` with `verify: "full"`. Pure appends preserve the condition;
+  prefix replacement and duplicate-ancestor changes invalidate it.
+- `startVerification()`: return a cursor with synchronous `step(maxBytes)` and
+  `close()`. Each step reads at most 64 KiB and returns `bytesRead` and
+  `kind: "pending" | "matched" | "changed"`. It hashes bytes without JSON
+  decoding. The cursor owns no persistent descriptor and survives reader close.
+- `startRepair(visitor)`: return a cooperative full-refresh and full-visit cursor.
+  Await `step(maxBytes)` for at most that many native bytes (up to 64 KiB).
+  `kind: "done"` completes the replay and projection visit. Await `close()` to
+  cancel and roll back unfinished ingestion. Consumers own staging and atomic
+  publication; never expose an unfinished repair index.
 - `page({ before, limit: 400, version })`: active-branch entries in forward
   order, `more`, source `version`, and complete/partial branch status.
   `before` is an entry ID on the current branch. Stale versions fail explicitly.
@@ -57,7 +73,7 @@ source versions use schema, digest, and complete-line length.
 Warm range reads validate the committed prefix's length and head/tail samples.
 They do not hash a whole source file on navigation. `refresh()` also checks
 inode, size, and mtime. An in-place rewrite beyond the samples that preserves
-metadata is outside the append-only contract; call `refresh({ force: true })`.
+metadata requires `refresh({ verify: "full" })` or `refresh({ force: true })`.
 These samples are a trust rule for an owned copy, not proof of arbitrary-file
 integrity. Copy ingestion must declare resets. Missing or stale source bytes
 fail the read instead of using an unrelated Host or path.

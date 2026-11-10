@@ -53,6 +53,8 @@ Library consumers can follow one live Pi Session with `openPiSession(path, { hos
 from `trace-analytics/transcript`: `refresh()` parses only appended bytes.
 A disk-backed range-reader prototype lives beside it in
 [`src/sources/transcript-range.mjs`](src/sources/transcript-range.mjs).
+It supports exact prefix verification without old-record decoding, opaque
+append witnesses, and byte-bounded verification and repair cursors.
 Its contract and isolated memory/cold-open check are in
 [the range-reader note](docs/transcript-range.md). It does not change the
 existing full-reader API.

@@ -7,6 +7,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { checkHost, observe, sessionState, sessionRef } from './session-state.mjs';
 import { transcriptEntry } from './transcript.mjs';
+import { sourceWork } from './transcript-work.mjs';
 
 const VERSION = 2;
 const CHUNK = 64 * 1024;
@@ -23,6 +24,11 @@ function sample(fd, length) {
   const n = Math.min(length, SAMPLE);
   return hash(Buffer.concat([bytes(fd, 0, n), bytes(fd, length - n, n)]));
 }
+function boundary(fd, length) {
+  const head = Math.min(length, 4096), tail = Math.min(length, CHUNK);
+  return { head: hash(bytes(fd, 0, head)), tail: hash(bytes(fd, length - tail, tail)) };
+}
+const stamp = (s) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
 
 /** A preview never claims to be the full entry. Tool arguments remain on disk. */
 function preview(entry, maxChars) {
@@ -88,19 +94,80 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
     return id == null ? 'complete' : 'partial';
   }
 
-  async function refresh({ force = false } = {}) {
+  /** A quota-sized exact proof. No JSON is decoded and no descriptor survives a step. */
+  function startVerification(prefix) {
+    assertOpen();
+    if (!meta) throw new Error('Refresh the reader first');
+    const version = info().version, expected = meta.digest, end = meta.offset;
+    const initial = statSync(path);
+    let offset = 0, digest = hash(''), lineHash = createHash('sha256').update(digest), ended = false;
+    let prefixMatches = prefix?.offset === 0 && prefix.digest === digest;
+    return {
+      step(maxBytes) {
+        if (ended) throw new Error('Verification cursor is closed');
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('Invalid verification byte allowance');
+        let bytesRead = 0;
+        const result = (kind) => { if (kind !== 'pending') ended = true; return { kind, bytesRead, version, prefixMatches }; };
+        if (`${VERSION}:${meta.digest}:${meta.offset}` !== version || stamp(statSync(path)) !== stamp(initial) || initial.size < end) return result('changed');
+        const fd = openSync(path, 'r');
+        try {
+          const data = bytes(fd, offset, Math.min(CHUNK, maxBytes, end - offset));
+          bytesRead = data.length; offset += bytesRead;
+          let start = 0;
+          for (let nl; (nl = data.indexOf(10, start)) !== -1; start = nl + 1) {
+            lineHash.update(data.subarray(start, nl + 1)); digest = lineHash.digest('hex');
+            if (offset - data.length + nl + 1 === prefix?.offset) prefixMatches = digest === prefix.digest;
+            lineHash = createHash('sha256').update(digest);
+          }
+          lineHash.update(data.subarray(start));
+          if (stamp(statSync(path)) !== stamp(initial)) return result('changed');
+          return result(offset < end ? 'pending' : digest === expected ? 'matched' : 'changed');
+        } finally { closeSync(fd); }
+      },
+      close() { ended = true; },
+    };
+  }
+
+  function witness() {
+    assertOpen();
+    if (!meta) throw new Error('Refresh the reader first');
+    return JSON.stringify({ path, host, dev: meta.dev, ino: meta.ino, offset: meta.offset, digest: meta.digest, branchRevision: meta.branchRevision });
+  }
+
+  async function refresh({ force = false, verify, expectedPrefix } = {}, readProvider) {
+    if (verify !== undefined && verify !== 'boundary' && verify !== 'full') throw new Error('Invalid source verification mode');
     assertOpen();
     if (refreshing) throw new Error('Refresh already in progress');
+    const expected = expectedPrefix === undefined ? undefined : JSON.parse(expectedPrefix);
+    if (expected && (verify !== 'full' || expected.path !== path || expected.host !== host || !Number.isSafeInteger(expected.offset) || expected.offset < 0 || typeof expected.digest !== 'string')) throw new Error('Invalid prefix witness');
+    let provedExpected = false;
+    const extendsExpected = () => expected === undefined ? undefined : provedExpected && meta.dev === expected.dev && meta.ino === expected.ino && meta.branchRevision === expected.branchRevision;
     refreshing = true;
     let fd;
     try {
-      fd = openSync(path, 'r');
+      if (!readProvider) fd = openSync(path, 'r');
+      const read = readProvider ?? ((at, length) => bytes(fd, at, length));
       const stat = statSync(path);
-      const prefixMatches = meta && stat.size >= meta.offset && sample(fd, meta.offset) === meta.sample;
-      if (!force && prefixMatches && stat.ino === meta.ino && stat.size === meta.size && stat.mtimeMs === meta.mtimeMs) {
-        return { reset: false, added: 0, ...info() };
+      let prefixMatches = !force && meta && stat.size >= meta.offset && sample(fd, meta.offset) === meta.sample;
+      if (verify && prefixMatches) {
+        if (!meta.boundary || stat.dev !== meta.dev) prefixMatches = false;
+        else if (verify === 'boundary') {
+          const proof = boundary(fd, meta.offset);
+          prefixMatches = proof.head === meta.boundary.head && proof.tail === meta.boundary.tail;
+        } else if (!force) {
+          const proof = startVerification(expected);
+          try {
+            let step;
+            do { step = proof.step(CHUNK); if (step.kind === 'pending') await new Promise(resolve => setImmediate(resolve)); } while (step.kind === 'pending');
+            prefixMatches = step.kind === 'matched';
+            provedExpected = prefixMatches && step.prefixMatches;
+          } finally { proof.close(); }
+        }
       }
-      const reset = force || !prefixMatches || stat.ino !== meta?.ino || stat.size <= (meta?.size ?? 0);
+      const sameIdentity = meta && stat.ino === meta.ino && (!verify || stat.dev === meta.dev);
+      const sameStamp = sameIdentity && stat.size === meta.size && stat.mtimeMs === meta.mtimeMs && (!verify || stat.ctimeMs === meta.ctimeMs);
+      if (!force && prefixMatches && sameStamp) return { reset: false, replayed: false, added: 0, ...info(), extendsExpected: extendsExpected() };
+      const reset = force || !prefixMatches || !sameIdentity || (verify !== 'full' && stat.size <= (meta?.size ?? 0));
       const next = reset ? { version: VERSION, host, path, previewChars, offset: 0, digest: hash(''), generation: (meta?.generation ?? 0) + 1,
         state: { reader: sessionState('pi', path, false) }, branch: 'complete', header: null, invalidLines: 0 } : structuredClone(meta);
       // Capture title updates; discard observation text before persisting node metadata.
@@ -111,7 +178,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
       try {
         if (reset) db.exec('DELETE FROM nodes; DELETE FROM branch');
         while (pos < stat.size) {
-          const b = bytes(fd, pos, Math.min(CHUNK, stat.size - pos)); pos += b.length;
+          const b = await read(pos, Math.min(CHUNK, stat.size - pos)); pos += b.length;
           const buf = carry.length ? Buffer.concat([carry, b]) : b;
           const base = pos - buf.length;
           let start = 0;
@@ -139,16 +206,34 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
           await new Promise((resolve) => setImmediate(resolve));
         }
         if (branchChanged) next.branch = rebuild(next.state.reader.tip);
-        next.sample = sample(fd, next.offset);
-        Object.assign(next, { size: stat.size, ino: stat.ino, mtimeMs: stat.mtimeMs });
+        next.branchRevision = (meta?.branchRevision ?? 0) + (branchChanged ? 1 : 0);
+        const n = Math.min(next.offset, SAMPLE), head = Math.min(next.offset, 4096), tail = Math.min(next.offset, CHUNK);
+        next.sample = hash(Buffer.concat([await read(0, n), await read(next.offset - n, n)]));
+        next.boundary = { head: hash(await read(0, head)), tail: hash(await read(next.offset - tail, tail)) };
+        Object.assign(next, { size: stat.size, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
         const finalStat = statSync(path);
-        if (finalStat.ino !== stat.ino || finalStat.size < stat.size || (finalStat.size === stat.size && finalStat.mtimeMs !== stat.mtimeMs)) {
+        if (finalStat.dev !== stat.dev || finalStat.ino !== stat.ino || finalStat.size < stat.size || (finalStat.size === stat.size && (finalStat.mtimeMs !== stat.mtimeMs || finalStat.ctimeMs !== stat.ctimeMs))) {
           throw new Error('Source changed during indexing; retry refresh');
         }
         writeMeta.run(JSON.stringify(next)); db.exec('COMMIT'); meta = next;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
-      return { reset: branchChanged, added, ...info() };
+      return { reset: branchChanged, replayed: reset, added, ...info(), extendsExpected: extendsExpected() };
     } finally { if (fd !== undefined) closeSync(fd); refreshing = false; }
+  }
+
+  /** Use a private staging index. Completion includes the full active-branch visit. */
+  function startRepair(visitor) {
+    assertOpen();
+    return sourceWork(path, async read => {
+      const refreshed = await refresh({ force: true }, read);
+      for (const row of db.prepare(`SELECT n.*, b.position FROM branch b JOIN nodes n ON n.id=b.id ORDER BY b.position`).iterate()) {
+        const raw = await read(Number(row.start), Number(row.length));
+        const native = JSON.parse(raw.toString('utf8'));
+        visitor({ native, entry: transcriptEntry(native, JSON.parse(row.observation), host), position: Number(row.position), offset: Number(row.start), length: Number(row.length) });
+        measure();
+      }
+      return refreshed;
+    });
   }
 
   function info() {
@@ -241,7 +326,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
       return { text: buffer.subarray(0, length).toString('utf8'), next: offset + length, more: remaining > length, format: 'native-json' };
     } finally { closeSync(fd); }
   }
-  return { refresh, page, entry, entryBytes, info, visit,
+  return { refresh, startVerification, startRepair, witness, page, entry, entryBytes, info, visit,
     session() {
       const s = meta?.state.reader;
       return s?.native == null ? null : { id: `pi:${s.native}`, host, ref: sessionRef(host, `pi:${s.native}`),
