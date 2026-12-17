@@ -56,8 +56,9 @@ function preview(entry, maxChars) {
  * Host and source path. Warm reads validate length and head/tail samples; refresh
  * rebuilds on changed same-size files or inode changes. Mutations outside the
  * append-only contract require refresh({ force: true }). No global cache.
- * Open never writes: a missing or mismatched index is built by the next refresh, in one
- * transaction. `timeout` (ms) waits out lock contention; without it a lock fails with
+ * Open performs no schema or index-row writes; a missing or mismatched index is built by the
+ * next refresh, in one transaction. SQLite may still create the file, convert the journal or
+ * recover a hot journal. `timeout` (ms) waits out lock contention; without it a lock fails with
  * SQLITE_BUSY (errcode 5) and the last committed index stays. One writer per index file.
  */
 export function openPiSessionRange(path, { host, indexPath, previewChars = 2048, timeout } = {}) {

@@ -72,8 +72,11 @@ and complete-line length. A replacement the samples cannot see needs a declared
 reset (`force`) or `verify: "full"`; nothing else in the index detects it.
 
 A branch position is the entry's depth from its root-most reachable ancestor
-(root 0), so a replay and a fresh build number every entry alike. Opening writes
-nothing. Each refresh commits once: schema, reset and rows share one transaction.
+(root 0), so a replay and a fresh build number every entry alike. On the ordinary
+DELETE-journal path, open performs no schema or index-row writes. SQLite itself
+may still create a missing file, set its permissions, convert the journal mode or
+recover a hot journal. Each refresh commits once: schema, reset and rows share one
+transaction.
 Open trusts saved meta only when its saved tip still names an active-branch row;
 otherwise the next refresh rebuilds. One writer owns an index file. A held lock
 fails open or refresh with `SQLITE_BUSY` (errcode 5) unless the caller passes
