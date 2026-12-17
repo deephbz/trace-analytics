@@ -137,9 +137,10 @@ test('a writer with a busy timeout waits out another process holding a read tran
   const child = spawn(process.execPath, ['--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite';
     const d = new DatabaseSync(${JSON.stringify(indexPath)}); d.exec('BEGIN'); d.prepare('SELECT COUNT(*) FROM nodes').get();
     process.stdout.write('held\\n'); setTimeout(() => { d.exec('COMMIT'); d.close(); }, 300);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = once(child, 'exit');
   await ready(child);
   await reader.refresh();
-  await once(child, 'exit');
+  await exited;
   assert.deepEqual(reader.page().entries.map((e) => e.id), ['a', 'b']);
 });
 
