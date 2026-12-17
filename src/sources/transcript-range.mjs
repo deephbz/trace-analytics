@@ -9,7 +9,8 @@ import { checkHost, observe, sessionState, sessionRef } from './session-state.mj
 import { transcriptEntry } from './transcript.mjs';
 import { sourceWork } from './transcript-work.mjs';
 
-const VERSION = 2;
+// 3: positions are source depth (root 0); schema, reset and rows commit in one refresh transaction.
+const VERSION = 3;
 const CHUNK = 64 * 1024;
 const SAMPLE = 128;
 const hash = (x) => createHash('sha256').update(x).digest('hex');
@@ -55,42 +56,52 @@ function preview(entry, maxChars) {
  * Host and source path. Warm reads validate length and head/tail samples; refresh
  * rebuilds on changed same-size files or inode changes. Mutations outside the
  * append-only contract require refresh({ force: true }). No global cache.
+ * Open never writes: a missing or mismatched index is built by the next refresh, in one
+ * transaction. `timeout` (ms) waits out lock contention; without it a lock fails with
+ * SQLITE_BUSY (errcode 5) and the last committed index stays. One writer per index file.
  */
-export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 } = {}) {
+export function openPiSessionRange(path, { host, indexPath, previewChars = 2048, timeout } = {}) {
   host = checkHost(host);
   if (!indexPath) throw new Error('indexPath is required');
   if (!Number.isInteger(previewChars) || previewChars < 0 || previewChars > 8192) throw new Error('Invalid preview budget');
   mkdirSync(dirname(indexPath), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(indexPath);
-  chmodSync(indexPath, 0o600);
-  db.exec(`PRAGMA journal_mode=DELETE; PRAGMA cache_size=-1024; PRAGMA mmap_size=0;
-    PRAGMA temp_store=FILE;
-    CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+  const db = new DatabaseSync(indexPath, timeout === undefined ? {} : { timeout });
+  const SCHEMA = `CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, parent TEXT, start INTEGER NOT NULL,
       length INTEGER NOT NULL, observation TEXT NOT NULL, preview TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS branch (position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL);`);
-  const saved = db.prepare('SELECT value FROM meta WHERE id=1').get();
-  let meta = saved ? JSON.parse(saved.value) : null;
-  if (meta && (meta.version !== VERSION || meta.host !== host || meta.path !== path || meta.previewChars !== previewChars)) {
-    db.exec('DELETE FROM nodes; DELETE FROM branch; DELETE FROM meta'); meta = null;
-  }
-  const node = db.prepare('SELECT * FROM nodes WHERE id=?');
-  const put = db.prepare('INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?)');
-  const addBranch = db.prepare('INSERT INTO branch VALUES (?, ?)');
-  const writeMeta = db.prepare('INSERT OR REPLACE INTO meta VALUES (1, ?)');
+    CREATE TABLE IF NOT EXISTS branch (position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL);`;
+  let schema = false, meta = null;
+  try {
+    chmodSync(indexPath, 0o600);
+    db.exec(`PRAGMA journal_mode=DELETE; PRAGMA cache_size=-1024; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;`);
+    schema = Number(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('meta','nodes','branch')").get().n) === 3;
+    const saved = schema ? db.prepare('SELECT value FROM meta WHERE id=1').get() : undefined;
+    meta = saved ? JSON.parse(saved.value) : null;
+    // A mismatched index is replaced by the next refresh. An interrupted older wipe can leave a current meta over
+    // missing rows, so the saved tip must still name an active-branch node before the meta is trusted.
+    if (meta && (meta.version !== VERSION || meta.host !== host || meta.path !== path || meta.previewChars !== previewChars
+      || (meta.state.reader.tip != null && !db.prepare('SELECT 1 FROM branch b JOIN nodes n ON n.id=b.id WHERE b.id=?').get(meta.state.reader.tip)))) meta = null;
+  } catch (error) { db.close(); throw error; }
+  const lazy = (sql) => { let st; const q = () => (st ??= db.prepare(sql)); return { get: (...a) => q().get(...a), run: (...a) => q().run(...a) }; };
+  const node = lazy('SELECT * FROM nodes WHERE id=?');
+  const put = lazy('INSERT OR REPLACE INTO nodes VALUES (?, ?, ?, ?, ?, ?)');
+  const addBranch = lazy('INSERT INTO branch VALUES (?, ?)');
+  const writeMeta = lazy('INSERT OR REPLACE INTO meta VALUES (1, ?)');
   let closed = false, refreshing = false;
   let peakHeap = process.memoryUsage().heapUsed;
   const measure = () => { peakHeap = Math.max(peakHeap, process.memoryUsage().heapUsed); };
   const assertOpen = () => { if (closed) throw new Error('Reader is closed'); };
 
+  /** Positions are depth from the root-most reachable ancestor, so every build numbers an entry alike. */
   function rebuild(tip) {
     db.exec('DELETE FROM branch');
-    let id = tip, position = 0;
+    let id = tip, n = 0;
     while (id != null) {
       const r = node.get(id);
       if (!r || db.prepare('SELECT 1 FROM branch WHERE id=?').get(id)) break;
-      addBranch.run(position--, id); id = r.parent;
+      addBranch.run(-++n, id); id = r.parent;
     }
+    if (n) db.prepare('UPDATE branch SET position = position + ?').run(n);
     return id == null ? 'complete' : 'partial';
   }
 
@@ -181,7 +192,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
       const sameStamp = sameIdentity && stat.size === meta.size && stat.mtimeMs === meta.mtimeMs && (!verify || stat.ctimeMs === meta.ctimeMs);
       if (!force && prefixMatches && sameStamp) return { reset: false, replayed: false, added: 0, ...info(), extendsExpected: extendsExpected() };
       const reset = force || !prefixMatches || !sameIdentity || (verify !== 'full' && stat.size <= (meta?.size ?? 0));
-      const next = reset ? { version: VERSION, host, path, previewChars, offset: 0, digest: hash(''), generation: (meta?.generation ?? 0) + 1,
+      const next = reset ? { version: VERSION, host, path, previewChars, offset: 0, digest: hash(''),
         state: { reader: sessionState('pi', path, false) }, branch: 'complete', header: null, invalidLines: 0 } : structuredClone(meta);
       // Capture title updates; discard observation text before persisting node metadata.
       next.state.reader.text = true;
@@ -189,6 +200,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
       let top = reset ? -1 : Number(db.prepare('SELECT COALESCE(MAX(position),-1) AS n FROM branch').get().n);
       db.exec('BEGIN IMMEDIATE');
       try {
+        if (!schema) db.exec(SCHEMA);
         if (reset) db.exec('DELETE FROM nodes; DELETE FROM branch');
         while (pos < stat.size) {
           const b = await read(pos, Math.min(CHUNK, stat.size - pos)); pos += b.length;
@@ -229,7 +241,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
         if (finalStat.dev !== stat.dev || finalStat.ino !== stat.ino || finalStat.size < stat.size || (finalStat.size === stat.size && (finalStat.mtimeMs !== stat.mtimeMs || finalStat.ctimeMs !== stat.ctimeMs))) {
           throw new Error('Source changed during indexing; retry refresh');
         }
-        writeMeta.run(JSON.stringify(next)); db.exec('COMMIT'); meta = next;
+        writeMeta.run(JSON.stringify(next)); db.exec('COMMIT'); meta = next; schema = true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       return { reset: branchChanged, replayed: reset, added, ...info(), extendsExpected: extendsExpected() };
     } finally { if (fd !== undefined) closeSync(fd); refreshing = false; }
@@ -254,7 +266,7 @@ export function openPiSessionRange(path, { host, indexPath, previewChars = 2048 
     assertOpen();
     return { version: meta ? `${VERSION}:${meta.digest}:${meta.offset}` : null,
       bytes: meta?.offset ?? 0, branch: meta?.branch ?? 'partial', invalidLines: meta?.invalidLines ?? 0,
-      count: Number(db.prepare('SELECT COUNT(*) AS n FROM branch').get().n), peakHeap };
+      count: meta ? Number(db.prepare('SELECT COUNT(*) AS n FROM branch').get().n) : 0, peakHeap };
   }
   function source() {
     assertOpen();

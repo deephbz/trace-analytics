@@ -67,8 +67,17 @@ The private index stores the Host, source path, schema and preview budgets,
 complete-line byte length, and a chained SHA-256 over complete line bytes.
 The chain starts at SHA-256 of the empty string. Each step hashes the previous
 hex digest followed by the next line, including its newline. This content key
-is independent of read-chunk boundaries. Reset generations guard replacement;
-source versions use schema, digest, and complete-line length.
+is independent of read-chunk boundaries. Source versions use schema, digest,
+and complete-line length. A replacement the samples cannot see needs a declared
+reset (`force`) or `verify: "full"`; nothing else in the index detects it.
+
+A branch position is the entry's depth from its root-most reachable ancestor
+(root 0), so a replay and a fresh build number every entry alike. Opening writes
+nothing. Each refresh commits once: schema, reset and rows share one transaction.
+Open trusts saved meta only when its saved tip still names an active-branch row;
+otherwise the next refresh rebuilds. One writer owns an index file. A held lock
+fails open or refresh with `SQLITE_BUSY` (errcode 5) unless the caller passes
+`timeout`; the last committed index stays and is never unlinked.
 
 Warm range reads validate the committed prefix's length and head/tail samples.
 They do not hash a whole source file on navigation. `refresh()` also checks
@@ -86,6 +95,9 @@ an appended parent outside the tail, reset, same-length replacement, imported
 fork, compaction, missing/cyclic ancestry, restart, partial lines, Host identity,
 full-body recovery after preview truncation, streamed suffix visits, warm titles,
 and UTF-8 byte-page reconstruction.
+`test/transcript-range-durability.test.mjs` checks depth positions, the commit
+count, interrupted wipes, both lock orders, a killed writer, and an Arc witness
+across a reader version change.
 
 `mirrorEntryText(native)` in `transcript.mjs` owns in-Session search extraction.
 It follows Session Mirror: user/reply text, thinking, tool name and arguments,
