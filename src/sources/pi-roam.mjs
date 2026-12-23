@@ -10,7 +10,10 @@
 //   database and its write-ahead log into a private temporary folder and opens the clone.
 // - Session: "<store>/<conversation>", so a subagent has its own timeline. `role` tells them apart.
 // - Call: a `pi.assistant` entry with tokens. `timestamp` is request start and `durationMs` the
-//   time to the response's end. The store has no first-token time and no stream timing.
+//   time to the response's end. Pi Roam itself keeps no first-token time and no stream timing.
+// - Stream timing: AmPi's plugin adds one `hc.ampi.answer-timing` document per answer, seen in steps of
+//   `resolution` ms. ttft is up to a step late and `stream` up to two steps short. The record keeps the
+//   raw figures; `streamValid` asks for a stream so long that two steps are at most a tenth of it.
 // - Route: "provider/model". A provider can be the id of a Pi Roam thing; the server's store names its kind.
 // - Compaction: a placed `pi.compaction` entry, joined to the task that made it. A fork owned by that
 //   task is the conversation's own model writing the summary; its calls have purpose "compaction".
@@ -87,6 +90,11 @@ export async function withSnapshot(path, use) {
   }
 }
 
+const TIMING = "hc.ampi.answer-timing";
+/** A stream of at least this many steps is trusted as a time span. */
+const TRUSTED_STEPS = 20;
+const NO_TIMING = { ttft: null, stream: null, stall: null, stalls: null, streamValid: false };
+
 const has = (db, table) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
 
 /** Kind of each model provider thing: id -> "anthropic", from the server's store beside the workers. */
@@ -150,6 +158,7 @@ export function readStore(db, { store, names = {} }, emit) {
     convs.set(c.id, conv);
   }
   const usage = usageTotals(db);
+  const timings = answerTimings(db);
   const old = pi.init(join("imported", `Z_${store}.jsonl`));
   const step = (conv, id, ...s) => {
     const p = place(conv.paths, id, conv.tip, ...s);
@@ -205,7 +214,7 @@ export function readStore(db, { store, names = {} }, emit) {
       prev, reset, compaction: compactionId, cause, inputAt: conv.inputAt, purpose: conv.turn ? "compaction" : "turn",
       route: `${names[m.provider] ?? m.provider}/${m.model}`,
       t: m.timestamp, end: m.durationMs != null ? m.timestamp + m.durationMs : null,
-      ttft: null, stream: null, stall: null, stalls: null, streamValid: false,
+      ...(timings.get(`${conv.id}/${id}`) ?? NO_TIMING),
       input: u.input ?? 0, cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0, cacheWrite1h: u.cacheWrite1h ?? null,
       out: u.output ?? 0, reasoning: u.reasoning ?? null, stop: m.stopReason ?? null, cost: u.cost?.total ?? null,
     };
@@ -259,6 +268,23 @@ export function readStore(db, { store, names = {} }, emit) {
 
 const promptOf = (u) => (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
 
+/** The conversation a document belongs to: one of its two address columns names it. */
+const conversationOf = (d) => /^conversation:(\d+)/.exec(d.namespace)?.[1] ?? /^conversation:(\d+)/.exec(d.owner)?.[1];
+
+/** "<conversation>/<answer entry>" -> its timing fields. An answer of which no content was seen has none. */
+function answerTimings(db) {
+  const out = new Map();
+  if (!has(db, "chord_documents") || !db.prepare("SELECT 1 FROM chord_documents WHERE kind = ? LIMIT 1").get(TIMING)) return out;
+  const sql = `SELECT d.namespace, d.owner, d.key, r.content FROM chord_documents d JOIN chord_revisions r ON r.document_id = d.id
+    WHERE d.kind = ? AND d.retired_at IS NULL AND r.kind = 'base' AND r.version = 1 AND r.seq = (SELECT max(seq) FROM chord_revisions WHERE document_id = d.id)`;
+  for (const d of db.prepare(sql).iterate(TIMING)) {
+    const { ttft, stream, stall, stalls, resolution } = JSON.parse(d.content);
+    if (ttft === undefined) continue;
+    out.set(`${conversationOf(d)}/${d.key}`, { ttft, stream, stall, stalls, streamValid: stream >= TRUSTED_STEPS * resolution });
+  }
+  return out;
+}
+
 /** Conversation id -> { cost, tokens } of its `pi.usage` document. Each version of it is stored whole. */
 function usageTotals(db) {
   const out = new Map();
@@ -266,7 +292,7 @@ function usageTotals(db) {
   const sql = `SELECT d.namespace, d.owner, r.content FROM chord_documents d JOIN chord_revisions r ON r.document_id = d.id
     WHERE d.kind = 'pi.usage' AND r.kind = 'base' AND r.seq = (SELECT max(seq) FROM chord_revisions WHERE document_id = d.id)`;
   for (const d of db.prepare(sql).iterate()) {
-    const id = /^conversation:(\d+)/.exec(d.namespace)?.[1] ?? /^conversation:(\d+)/.exec(d.owner)?.[1];
+    const id = conversationOf(d);
     if (!id) continue;
     let cost = 0, tokens = 0;
     for (const u of Object.values(JSON.parse(d.content).models ?? {})) (cost += u.cost?.total ?? 0), (tokens += tokensOf(u));
@@ -280,7 +306,7 @@ export const piRoam = {
   source: import.meta.url,
   uses: ["./lineage.mjs", "./pi.mjs", "../record.mjs"].map((x) => new URL(x, import.meta.url).href),
   notLogged: {
-    timing: "when the first token of a call arrived, or pauses in its stream; it records request start and end",
+    timing: "when the first token of a call arrived, or pauses in its stream, except where AmPi's timing plugin was on; it always records request start and end",
     compaction: "the tokens and cost of one compaction by its own summarizer",
   },
 

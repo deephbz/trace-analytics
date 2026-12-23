@@ -43,7 +43,7 @@ function makeStore(dir, session, { things = [] } = {}) {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL");
   for (const t of ["entries", "tasks", "conversations", "submissions"]) db.exec(`CREATE TABLE "${D}${t}" (id INTEGER PRIMARY KEY, kind TEXT, record TEXT)`);
-  db.exec("CREATE TABLE chord_documents (id INTEGER PRIMARY KEY, owner TEXT, namespace TEXT, kind TEXT); CREATE TABLE chord_revisions (document_id INTEGER, seq INTEGER, kind TEXT, content TEXT)");
+  db.exec("CREATE TABLE chord_documents (id INTEGER PRIMARY KEY, owner TEXT, namespace TEXT, kind TEXT, key TEXT, retired_at INTEGER); CREATE TABLE chord_revisions (document_id INTEGER, seq INTEGER, kind TEXT, version INTEGER, content TEXT)");
   let next = 100;
   const put = (table, r) => (db.prepare(`INSERT INTO "${D}${table}" VALUES (?, ?, ?)`).run(r.id, r.kind ?? null, JSON.stringify(r)), r.id);
   const entry = (conversationId, kind, message, rest = {}) => put("entries", { id: next++, conversationId, kind, ...(message && { model: [message] }), ...rest });
@@ -54,8 +54,12 @@ function makeStore(dir, session, { things = [] } = {}) {
     submission: (id, e) => put("submissions", { id, entry: e }),
     ask: (c, at, kind = "person") => entry(c, "pi.harness.input", text("user", at, "ask"), { data: { author: { kind } } }),
     usage: (id, conversationId, models) => {
-      db.prepare("INSERT INTO chord_documents VALUES (?, ?, ?, 'pi.usage')").run(id, D.slice(0, -1), `conversation:${conversationId}`);
-      db.prepare("INSERT INTO chord_revisions VALUES (?, 1, 'base', ?)").run(id, JSON.stringify({ models }));
+      db.prepare("INSERT INTO chord_documents VALUES (?, ?, ?, 'pi.usage', '', NULL)").run(id, D.slice(0, -1), `conversation:${conversationId}`);
+      db.prepare("INSERT INTO chord_revisions VALUES (?, 1, 'base', 1, ?)").run(id, JSON.stringify({ models }));
+    },
+    timing: (conversationId, key, value, version = 1) => {
+      const { lastInsertRowid: id } = db.prepare("INSERT INTO chord_documents VALUES (NULL, ?, ?, 'hc.ampi.answer-timing', ?, NULL)").run(D.slice(0, -1), `conversation:${conversationId}`, String(key));
+      db.prepare("INSERT INTO chord_revisions VALUES (?, 1, 'base', ?, ?)").run(id, version, JSON.stringify(value));
     },
     close: () => db.close(),
   };
@@ -103,6 +107,29 @@ test("native entries become calls and tools with measured times and no invented 
   assert.deepEqual([tools[0].t, tools[0].duration, tools[0].timing, tools[0].outcome, tools[0].call], [T0 + 6 * S, 2 * S, "execution-duration", "success", a.id]);
   assert.ok(!JSON.stringify({ calls, tools }).includes("SECRET"));
   assert.equal(coverage[0].skipped.compactionsWithoutSummary, 1);
+});
+
+// Fails if a timing record reaches another call, if an answer nobody saw stream gets a zero, or if a
+// stream too short for the step it was seen in counts for decode speed.
+test("AmPi's timing records give a call its first token and stream", async () => {
+  const dir = dataDir();
+  const s = makeStore(dir, "s1");
+  s.conversation(1);
+  s.conversation(2, { owner: { taskId: 9 } });
+  const seen = { start: T0, ttft: 900, firstKind: "text", stream: 2000, stall: 600, stalls: 1, updates: 15, resolution: 100 };
+  const call = (c, at) => s.entry(c, "pi.assistant", assistant(at * S, 4 * S, usage(2, 0, 1000, 100)));
+  s.timing(1, call(1, 1), seen);
+  s.timing(1, call(1, 10), { ...seen, stream: 1999 });
+  s.timing(1, call(1, 20), { start: T0, updates: 0, resolution: 100 });
+  s.timing(1, call(1, 30), seen, 2);
+  s.timing(1, call(2, 40), seen); // the key of a call in another conversation
+  s.close();
+  const data = await loadRoam(dir);
+  const none = [null, null, null, null, false];
+  assert.deepEqual(data.calls.map((c) => [c.ttft, c.stream, c.stall, c.stalls, c.streamValid]), [[900, 2000, 600, 1, true], [900, 1999, 600, 1, false], none, none, none]);
+  const speed = analyzeSpeed({ ...data, calls: Array.from({ length: 30 }, (_, i) => ({ ...data.calls[0], id: `${i}` })) });
+  assert.equal(speed.routes.length, 1);
+  assert.equal(speed.routes[0].summary.ttft.p50, 900);
 });
 
 // Fails if a compaction is joined to the wrong task, or a summary the fork did not write is credited to it.

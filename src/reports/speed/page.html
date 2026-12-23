@@ -427,12 +427,12 @@ function prov() {
   const c = R.constants, s = R.source;
   $("prov").innerHTML = `<p>Formulas live in <code>src/analytics/speed.mjs</code>; this page renders <code>report.json</code>.</p><ul>
   <li><b>End-to-end</b>: all output tokens, reasoning included, over wall time from request start to the end of the response. Per-call quantiles; <i>pooled</i> is total output over total wall time.</li>
-  <li><b>TTFT</b>: request start to first streamed content of any kind, reasoning included. pi: as pi-tps measures it. codex: last input line to the first model item's start; Codex's own TTFT counts the first visible message instead.</li>
+  <li><b>TTFT</b>: request start to first streamed content of any kind, reasoning included. pi: as pi-tps measures it. Pi Roam: as AmPi's timing plugin saw it, in steps of 100 ms, so about 0.1 s late. codex: last input line to the first model item's start; Codex's own TTFT counts the first visible message instead.</li>
   <li><b>TTFT floor</b>: ln TTFT = a + b·context, fitted to the ${c.FLOOR_Q} quantile of equal-count context bins. <b>TTFT variance</b> = TTFT − floor: queueing, stalls before the first token, hidden reasoning, or buffered generation.</li>
   <li><b>Stall during decoding</b>: a pause of ${c.STALL_MS} ms or more between the first token and the last update. Hidden reasoning also shows as one, so stall statistics use calls without reasoning. <b>Stall after last token</b>: time from the last streamed update to the end of the response.</li>
   <li><b>Decoding incl. stalls</b>: first content to the end of the call, where the source has no per-update timing. Codex rollouts time whole items; the Magpie ledger keeps only TTFT and the call's end.</li>
   <li><b>gateway/…</b> routes: calls from the Magpie ledger that no session source has, timed at the gateway, so without the agent's own time.</li>
-  <li><b>Decoding</b>: the first token to the last update, less stalls. <b>Decode speed</b> = (output − reasoning) / decoding. Only calls whose stream window pi-tps trusts and that are not held.</li>
+  <li><b>Decoding</b>: the first token to the last update, less stalls. <b>Decode speed</b> = (output − reasoning) / decoding. Only calls with a trusted stream window that are not held. pi: trusted by pi-tps. Pi Roam: streams of 2 s or more, because the window is seen up to 0.2 s short; decode speed then reads up to about 10% high. Nothing is corrected.</li>
   <li><b>Held delivery</b>: content flowed in under 1/${c.HELD_SHARE} of the call. A route above ${pct(c.MAX_HELD)} held calls has no identifiable decode speed.</li></ul>
   <p>Sources: ${R.sources.map((x) => `<b>${x.adapter}</b> ${x.calls.toLocaleString()} calls from ${x.inWindow} files (skipped: ${JSON.stringify(x.skipped)})`).join("; ")}. Routes under ${c.MIN_CALLS} calls left out: ${s.excludedRoutes.map((r) => `${r.route} (${r.calls})`).join(", ") || "none"}.</p>`;
 }

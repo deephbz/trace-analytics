@@ -148,7 +148,7 @@ and the layer boundaries.
 | Adapter | Files | Timing | Not logged |
 |---|---|---|---|
 | `pi` | `~/.pi/agent/sessions/*/*.jsonl` | update-level, from [pi-tps](https://github.com/monotykamary/pi-tps) `custom/tps` entries | cache writes on routes that fold them into input |
-| `pi-roam` | Pi Roam session stores, `<data>/workers/<session>/store.sqlite` | request start and end, tool run time, compaction start and end | first token, stream timing, usage of its own summarizer |
+| `pi-roam` | Pi Roam session stores, `<data>/workers/<session>/store.sqlite` | request start and end, tool run time, compaction start and end; first token and stream timing where AmPi's timing plugin was on | usage of its own summarizer |
 | `codex` | `~/.codex/sessions`, `archived_sessions` rollouts | item-level, rebuilt from item times | cache writes, stalls |
 | `claude` | `~/.claude/projects/*/*.jsonl` | request start and end only | stream timing, reasoning tokens, compaction usage |
 | `magpie` | `~/.config/magpie/usage.jsonl` (gateway ledger) | first token and end, at the gateway | session, lineage, stalls |
@@ -192,6 +192,10 @@ Known limits:
 - pi-tps measures TTFT from turn start, so it includes pi's request setup. It
   starts `streamMs` at the second update but can count the pause before it as a
   stall: the span is `max(stream, stall)`, a lower bound.
+- Pi Roam stream timing comes from AmPi's timing plugin, for calls made while it was
+  on. It sees an answer in steps of 100 ms: TTFT is about 0.1 s late, and the stream
+  window up to 0.2 s short. The figures are kept as seen. Decode speed uses only
+  streams of 20 steps (2 s) or more, so it reads at most about 10% high.
 - Codex request start is the last input line before the first model item. TTFT
   counts the first model item of any kind, reasoning included; Codex's own figure
   counts the first visible message. Calls with no model item are compaction
@@ -220,8 +224,9 @@ request ─► first token ─────────────────�
 - **Stalls**: pauses of 500 ms or more. Stall statistics use calls without
   reasoning, because hidden reasoning also shows as a pause.
 
-Population: calls with a streamed first token and output. Pi Roam and Claude Code
-calls have no first-token time and do not enter it. Those with a request start and
+Population: calls with a streamed first token and output. Claude Code calls,
+and Pi Roam calls without a timing record, have no first-token time and do not enter
+it. Those with a request start and
 end get their own end-to-end table, apart from the routes above.
 
 ## Cache TTL

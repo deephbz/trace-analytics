@@ -27,11 +27,13 @@
 //   t           request start
 //   end         end of the response; null when unknown
 //   ttft        ms from request start to the first streamed content; null when unknown
-//   stream      ms of the streamed window: second update to last (pi-tps), or first model
+//   stream      ms of the streamed window: second update to last (pi-tps), first to last
+//               update seen (Pi Roam with AmPi's timing plugin), or first model
 //               item's start to the last one's end (codex); null when unknown
 //   stall       ms of pauses >= 500 ms inside the stream; null when the source cannot see them
 //   stalls      count of stall episodes; null as stall
-//   streamValid the source trusts `stream` as a time span (pi-tps guard); false otherwise
+//   streamValid the source trusts `stream` as a time span (pi-tps guard; Pi Roam: long against the
+//               step in which it was observed); false otherwise
 //   input       prompt tokens neither read from nor written to the cache. Routes that do
 //               not report cache writes fold them in here.
 //   cacheRead   prompt tokens read from the cache
