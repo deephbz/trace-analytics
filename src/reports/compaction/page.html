@@ -71,6 +71,8 @@ const pct = (x, d = 1) => x == null ? "–" : (x * 100).toFixed(d) + "%";
 const k = (x) => x == null ? "–" : Math.round(x / 1000) + "k";
 const n0 = (x) => x == null ? "–" : Math.round(x).toLocaleString("en-US");
 const s0 = (x) => x == null ? "–" : Math.round(x) + " s";
+// A fit has no R² or rank correlation when every compaction has the same wait: a dash.
+const num = (x, d) => Number.isFinite(x) ? x.toFixed(d) : "–";
 const usd = (x) => x == null ? "–" : x < 0.1 ? "$" + x.toFixed(3) : "$" + x.toFixed(2);
 const G = S.groups, SH = S.shares, F = S.fits, U = S.factors.unified;
 const COLOR = { "pi native summary": "#2f6fd6", "pi blackmagic": "#6c4fc4", "codex (user thread)": "#c2408a", "codex (sub-agent)": "#e08bb5", "codex (guardian_review)": "#999999", "claude code": "#b08900", "pi roam own turn": "#1f9d6b", "pi roam summarizer": "#7bbf3f", "pi roam (writer not recorded)": "#5a8f8a" };
@@ -139,8 +141,8 @@ chart("sc-ctx", [{ diag: true, x: widest, y: widest }, ...both.map((r) => ({ x: 
 // ---- fits
 const fitted = seen.filter((g) => F[g]);
 $("t-fit").innerHTML = fitted.length ? table(`<tr><th>least squares</th><th>timed</th><th class="sp" colspan="2">wait ~ input</th><th class="sp" colspan="4">wait ~ input + output</th><th class="sp" colspan="2">rank correlation with wait</th></tr>` + th(["", "", "s per 1k in", "R²", "fixed s", "s per 1k in", "s per 1k out", "R²", "input", "output"]),
-  fitted.map((g) => { const f = F[g], a = f.wall_vs_input, b = f.wall_vs_input_output; return tr([dot(g) + g, f.n, a.s_per_1k_in.toFixed(2), a.r2.toFixed(2), b.intercept_s.toFixed(0), b.s_per_1k_in.toFixed(2), b.s_per_1k_out.toFixed(1), b.r2.toFixed(2), f.spearman_input.toFixed(2), f.spearman_output.toFixed(2)]); })) : none("No method has 8 compactions with input, output and time recorded, so nothing is fitted.");
-$("p-unified").innerHTML = U ? `<p>All methods in one line: wait ≈ ${U.a.toFixed(0)} s + ${U.b.toFixed(2)} × output ÷ the model's ordinary decode speed. R² ${U.r2.toFixed(2)} over ${U.n} compactions; context size alone gives ${U.r2_input_only.toFixed(2)}.</p>` : "";
+  fitted.map((g) => { const f = F[g], a = f.wall_vs_input, b = f.wall_vs_input_output; return tr([dot(g) + g, f.n, num(a.s_per_1k_in, 2), num(a.r2, 2), num(b.intercept_s, 0), num(b.s_per_1k_in, 2), num(b.s_per_1k_out, 1), num(b.r2, 2), num(f.spearman_input, 2), num(f.spearman_output, 2)]); })) : none("No method has 8 compactions with input, output and time recorded, so nothing is fitted.");
+$("p-unified").innerHTML = U ? `<p>All methods in one line: wait ≈ ${num(U.a, 0)} s + ${num(U.b, 2)} × output ÷ the model's ordinary decode speed. R² ${num(U.r2, 2)} over ${U.n} compactions; context size alone gives ${num(U.r2_input_only, 2)}.</p>` : "";
 const MT = S.factors.model;
 $("t-model").innerHTML = MT.length ? table(th(["model", "harness", "n", "output p50", "compaction tok/s", "ordinary tok/s", "wait p50", "cost p50"]), MT.map((m) => tr([m.vendor === "not recorded" ? "not recorded" : m.model, m.harness, m.n, n0(m.out_p50), n0(m.tps_p50), n0(m.ordinary_tps), s0(m.wall_p50), usd(m.cost_p50)]))) : "";
 $("n-model").textContent = MT.length ? "Ordinary tok/s: p50 decode speed of the model's ordinary calls with at least 1,500 output tokens in this window (20 calls or more). Models with fewer than 5 compactions are not shown." : "";

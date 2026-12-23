@@ -15,6 +15,7 @@ const pct = (x) => (x == null ? "-" : `${(x * 100).toFixed(1)}%`);
 const share = (x, s, n) => (x != null && s[n] < s.compactions ? "≥" : "") + pct(x);
 const n0 = (x) => (x == null ? "-" : Math.round(x).toLocaleString("en-US"));
 const s0 = (x) => (x == null ? "-" : `${Math.round(x)} s`);
+const num = (x, d) => (Number.isFinite(x) ? x.toFixed(d) : "-");
 const usd = (x) => (x == null ? "-" : `$${x.toFixed(x < 0.1 ? 3 : 2)}`);
 
 export function compactionText({ stats: S, rows }) {
@@ -32,7 +33,7 @@ export function compactionText({ stats: S, rows }) {
   if (partial.length) L.push("", "≥ marks a lower bound: some compactions have no figure recorded.", ...partial.map(([n, s]) => `  ${n}: of ${s.compactions}, tokens on ${s.token_rows}, cost on ${s.cost_rows}, time on ${s.timed_rows}`));
   if (S.limits.length) L.push("", ...S.limits);
   const U = S.factors.unified;
-  if (U) L.push("", `wall ≈ ${U.a.toFixed(0)} s + ${U.b.toFixed(2)} × output / ordinary decode speed: R² ${U.r2.toFixed(2)} over ${U.n} compactions (input alone: R² ${U.r2_input_only.toFixed(3)})`);
+  if (U) L.push("", `wall ≈ ${num(U.a, 0)} s + ${num(U.b, 2)} × output / ordinary decode speed: R² ${num(U.r2, 2)} over ${U.n} compactions (input alone: R² ${num(U.r2_input_only, 3)})`);
   L.push("", `Left out: ${Object.entries(S.dropped).map(([k, v]) => `${k} ${v}`).join("; ") || "none"}`);
   return L.join("\n");
 }
