@@ -80,6 +80,8 @@
   .card { padding:16px; background:var(--panel); min-width:0; font-size:12px; }
   .card b { font:800 26px/1.2 Arial,Helvetica,sans-serif; display:block; margin:12px 0; }
   .warn { color:var(--held); }
+  [hidden] { display:none!important; }
+  #untimed-table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; } #untimed-table :is(th,td) { padding:8px 10px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; } #untimed-table :is(th,td):nth-child(-n+2) { text-align:left; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--line); }
   .grid2 > div { background:var(--bg); min-width:0; padding:24px 16px; }
   .grid2 h2 { font-size:22px; margin:0 0 16px; }
@@ -131,6 +133,12 @@
 <div class="intro"><h1>Route speed.</h1><p>Output per second, from request to response.<br>Compare the median. Inspect what made you wait.</p></div>
 <div class="m" id="head"></div>
 <div class="instruments" id="instruments" aria-label="Route median speeds"></div>
+
+<section id="untimed" hidden>
+<div class="section-head"><h2>End-to-end speed only</h2><p class="m">These calls record a request start and end, but no first token. They are not in the routes on this page.</p></div>
+<div class="chart-scroll"><table id="untimed-table"></table></div>
+<div class="notes" id="untimed-notes"></div>
+</section>
 
 <section id="time">
 <div class="section-head"><h2>Where call time goes</h2><p class="m">Fastest to slowest. Compare output speed against the time spent waiting, decoding, and stalled.</p></div>
@@ -429,6 +437,15 @@ function prov() {
   <p>Sources: ${R.sources.map((x) => `<b>${x.adapter}</b> ${x.calls.toLocaleString()} calls from ${x.inWindow} files (skipped: ${JSON.stringify(x.skipped)})`).join("; ")}. Routes under ${c.MIN_CALLS} calls left out: ${s.excludedRoutes.map((r) => `${r.route} (${r.calls})`).join(", ") || "none"}.</p>`;
 }
 
+// Calls that only have a request start and end: an end-to-end speed, nothing to split.
+function endToEndOnly() {
+  const rows = R.endToEndOnly ?? [];
+  $("untimed").hidden = !rows.length;
+  $("untimed-table").innerHTML = `<tr><th>source</th><th>route</th><th>calls</th><th>tok/s p25</th><th>p50</th><th>p75</th><th>wall p50</th><th>wall p90</th><th>output p50</th><th>context p50</th></tr>`
+    + rows.map((r) => `<tr><td>${r.source}</td><td>${r.route}</td><td>${f0(r.calls)}</td><td>${f0(r.p25)}</td><td><b>${f0(r.p50)}</b></td><td>${f0(r.p75)}</td><td>${s1(r.wallP50)}</td><td>${s1(r.wallP90)}</td><td>${f0(r.outP50)}</td><td>${f0(r.contextP50)}</td></tr>`).join("");
+  $("untimed-notes").textContent = (R.limits ?? []).join(" ");
+}
+
 function render() {
   const r = R.routes[sel], pts = R.points.filter((p) => p[P.route] === sel);
   tabs(); cards(r); scatter(r, pts); daily(r); stallHist(pts);
@@ -566,7 +583,14 @@ function season() {
   linkFocus("season");
 }
 
-function all() { head(); liveStatus(); instruments(); budget(); season(); prov(); render(); }
+function all() {
+  head(); liveStatus(); endToEndOnly();
+  // Without a route that times its first token there is nothing to split or chart.
+  const timed = R.routes.length > 0;
+  for (const id of ["instruments", "time", "hours", "routebox"]) $(id).hidden = !timed;
+  if (timed) { instruments(); budget(); season(); render(); }
+  prov();
+}
 
 async function poll() {
   try {

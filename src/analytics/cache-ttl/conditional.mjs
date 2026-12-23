@@ -7,7 +7,7 @@ import {replayAdaptive} from './adaptive-replay.mjs';
 const SHORT=POLICIES.anthropic['5m'].ttlSec*1000, LONG=POLICIES.anthropic['1h'].ttlSec*1000;
 const W5=POLICIES.anthropic['5m'].write,W1=POLICIES.anthropic['1h'].write;
 const key=(c)=>`${c.source}|${c.session}|${c.id}`;
-const eligible=(c)=>c.source==='pi'&&c.purpose==='turn'&&/claude|anthropic/i.test(c.route??'');
+const eligible=(c)=>(c.source==='pi'||c.source==='pi-roam')&&c.purpose==='turn'&&/claude|anthropic/i.test(c.route??'');
 
 function features(c,all){
   const prev=all.get(`${c.source}|${c.session}|${c.prev}`);

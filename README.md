@@ -10,9 +10,10 @@ the same pipeline on shared adapters. The independent interval study adds tool w
  sources (knowledge)              analytics (intentions)             reports (presentation)
  ─────────────────────            ─────────────────────────          ──────────────────────
  pi ────────┐                     speed.mjs ─────────────────────►   speed/      text, page
- codex ─────┤  scan ─► load ─►    cache-ttl/ table ─► sim ───────►   cache-ttl/  text, page (reruns sim)
- claude ────┤  (CALL,             compaction.mjs ────────────────►   compaction/ text, page
- magpie ────┘   COMPACTION)       prices, rates, stats (shared)
+ pi-roam ───┤  scan ─► load ─►    cache-ttl/ table ─► sim ───────►   cache-ttl/  text, page (reruns sim)
+ codex ─────┤  (CALL, TOOL,       compaction.mjs ────────────────►   compaction/ text, page
+ claude ────┤   COMPACTION)       intervals.mjs ─────────────────►   intervals/  page
+ magpie ────┘                     prices, rates, stats, limits (shared)
                     ▲
              src/record.mjs: the protocol
 ```
@@ -114,10 +115,10 @@ node bin/trace-analytics.mjs <study> [since] --serve [--port n] [--no-open]
 
 | Study | Question | Default window | Sources | Files |
 |---|---|---|---|---|
-| `intervals` | Where does session time go: models, tools, input gaps, residuals? | 14d | pi, codex | `data.json`, `report.html` |
-| `speed` | How fast are calls, and where does call time go? | 14d | pi, codex, claude, magpie | `report.json`, `report.html` |
-| `cache-ttl` | Which cache retention would have cost least, per route? | 7d | pi | `data.json` (page: `--serve`) |
-| `compaction` | How often do agents compact, at what cost and wait? | 28d | pi, codex, claude, magpie | `compactions.jsonl`, `stats.json`, `totals.json`, `report.html` |
+| `intervals` | Where does session time go: models, tools, input gaps, residuals? | 14d | pi, pi-roam, codex | `data.json`, `report.html` |
+| `speed` | How fast are calls, and where does call time go? | 14d | pi, pi-roam, codex, claude, magpie | `report.json`, `report.html` |
+| `cache-ttl` | Which cache retention would have cost least, per route? | 7d | pi, pi-roam | `data.json` (page: `--serve`) |
+| `compaction` | How often do agents compact, at what cost and wait? | 28d | pi, pi-roam, codex, claude, magpie | `compactions.jsonl`, `stats.json`, `totals.json`, `report.html` |
 
 `since`, `until`: `14d`, `12h`, `2026-09-26` (UTC midnight), or ISO time. Output
 goes to `results/<study>/<since>_<until>/` by default. `--serve` rebuilds the result
@@ -127,7 +128,8 @@ In pi, `/ttl-backtest [since] [until] [--prices file] [--no-serve] [--no-open]`
 (`src/pi-extension.mjs`) runs the cache-ttl study with the live model registry's
 prices. It snapshots that catalog to `~/.pi/agent/ttl-backtester/catalog.json`,
 which the CLI uses for prices; without it the CLI reads `models-store.json` and
-`models.json`.
+`models.json`. Models that those lack get the prices in the installed Pi Roam's own
+catalog, found through `~/.local/bin/pi-roam`.
 
 `npm test` checks the adapters (appended reads equal one whole read, Codex call
 timing, Codex compaction claims, Claude Code messages and copies, ledger dedup
@@ -139,6 +141,7 @@ and the layer boundaries.
 | Adapter | Files | Timing | Not logged |
 |---|---|---|---|
 | `pi` | `~/.pi/agent/sessions/*/*.jsonl` | update-level, from [pi-tps](https://github.com/monotykamary/pi-tps) `custom/tps` entries | cache writes on routes that fold them into input |
+| `pi-roam` | Pi Roam session stores, `<data>/workers/<session>/store.sqlite` | request start and end, tool run time, compaction start and end | first token, stream timing, usage of its own summarizer |
 | `codex` | `~/.codex/sessions`, `archived_sessions` rollouts | item-level, rebuilt from item times | cache writes, stalls |
 | `claude` | `~/.claude/projects/*/*.jsonl` | request start and end only | stream timing, reasoning tokens, compaction usage |
 | `magpie` | `~/.config/magpie/usage.jsonl` (gateway ledger) | first token and end, at the gateway | session, lineage, stalls |
@@ -158,10 +161,24 @@ Each adapter's header comment holds its rules. Points that cross adapters:
   sums to it and that end at most 5 min before the entry.
 - **Magpie's Claude bridge** drives Claude Code as transport for other agents. Its
   transcripts (`*magpie-c*` project dirs) are skipped; the ledger has those calls.
+- **Pi Roam stores** belong to a running server. The adapter never opens one: it
+  clones the database and its write-ahead log to a private temporary folder, reads
+  the clone, and deletes it. It finds every Pi on the machine
+  (`~/Library/Application Support/Pi/pis/*`, on Linux `$XDG_DATA_HOME/pi/pis/*`);
+  `PI_ROAM_DATA=<folder>[:<folder>]` reads other data folders instead.
+- **Imported pi history** in a Pi Roam store keeps each old line. Those lines go
+  through the pi adapter and stay `pi` records, and give way to the original log.
+- **Pi Roam spend without a call.** Its totals per conversation hold more than its
+  calls: its summarizer and prompt-cache refreshes. Reports state the difference,
+  which has no date, instead of spreading it.
+- **Not recorded is not zero.** A missing figure is a dash; a share that some
+  compactions have no figure for is marked ≥. `src/analytics/limits.mjs` turns
+  coverage into the sentences each report prints.
 - **Incremental scan.** Agents append to session files, so `scan.mjs` reads only
   the bytes written since the last run, with the adapter's saved state. The cache
   (`~/.cache/trace-analytics/<adapter>.json`) is keyed by a hash of the code, so a code
-  change rebuilds it. Warm: 0.3 s for 14 days (76k calls).
+  change rebuilds it. Warm: 0.3 s for 14 days (76k calls). A Pi Roam store is read
+  whole when it changed: 20 stores with 62,000 entries take 1.1 s.
 
 Known limits:
 
@@ -196,8 +213,9 @@ request ─► first token ─────────────────�
 - **Stalls**: pauses of 500 ms or more. Stall statistics use calls without
   reasoning, because hidden reasoning also shows as a pause.
 
-Population: calls with a streamed first token and output. Claude Code calls have
-no stream timing and do not enter it.
+Population: calls with a streamed first token and output. Pi Roam and Claude Code
+calls have no first-token time and do not enter it. Those with a request start and
+end get their own end-to-end table, apart from the routes above.
 
 ## Cache TTL
 
@@ -237,7 +255,8 @@ exact Cache Goblin markers, warming economics, and provider hits remain unverifi
 
 `src/analytics/intervals.mjs` partitions session-local elapsed intervals without
 adding parallel tool waits twice. Pi supplies response-to-result tool proxies;
-Codex supplies explicit tool-item start/end events. Bash and shell outcomes use
+Pi Roam and Codex supply measured tool runs. A Pi Roam subagent is a session of its
+own, so its hours add to those of the conversation that waits for it. Bash and shell outcomes use
 logged status, not inferred timeout limits. Await-user gaps are proxies, and
 unexplained time stays unclassified. Concurrent sessions produce session-hours,
 not the user's wall-clock hours. Other harnesses are outside this interval study.
@@ -256,6 +275,12 @@ Its outputs derive from private session logs and stay out of git (`.gitignore`).
 - Claude Code logs no usage for its summary request: output is estimated from
   the summary's length (3.6 characters per token), and the history counts as
   cached when the previous call ended under 1 hour before.
+- Pi Roam: a compaction that the conversation's own model wrote in a logged turn
+  (AmPi) has tokens and cost. One by Pi Roam's summarizer, or made before AmPi's own
+  turn existed, has times and context sizes only.
+- pi's fallback wall time, the gap since the previous entry, is dropped when the
+  summary would have come faster than 500 tok/s: an extension wrote its own entry
+  just before.
 - pi blackmagic keeps no cache split: its cost is a range.
 - A wall time under 5 output tok/s holds idle time and is dropped.
 - An agent turn is a call that answers a user input.

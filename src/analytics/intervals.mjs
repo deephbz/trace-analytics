@@ -2,6 +2,7 @@
 // sessions remain separate. Tool waits are response-to-result proxies, not CPU time.
 import { quantile } from './stats.mjs';
 
+const SOURCES = ['pi', 'pi-roam', 'codex'];
 export const PHASES = ['model', 'compaction', 'tool', 'awaitUser', 'harness', 'unclassified'];
 
 /** Partition [start,end) by priority. Overlap is disclosed, never added twice. */
@@ -28,7 +29,7 @@ export function partition(spans, start, end) {
 export function analyzeIntervals({window,calls,tools=[],compactions=[],coverage},ctx={}) {
   const sessions=new Map(), byId=new Map();
   const session=(s)=>{if(!sessions.has(s))sessions.set(s,{spans:[],bounds:[]});return sessions.get(s);};
-  const supported=c=>c.source==='pi'||c.source==='codex';
+  const supported=c=>SOURCES.includes(c.source);
   const sessionKey=c=>`${c.source}|${c.session}`;
   const observed=(s,phase,from,to)=>{
     if(!Number.isFinite(from)||!Number.isFinite(to)||to<from||to<=window.sinceMs||from>=window.untilMs)return;
@@ -39,7 +40,7 @@ export function analyzeIntervals({window,calls,tools=[],compactions=[],coverage}
   for(const c of calls){
     if(!supported(c)||c.t>=window.untilMs)continue;
     if(c.end==null){if(c.t>=window.sinceMs&&c.t<window.untilMs)missingCallTiming++;continue;}
-    observed(sessionKey(c),'model',c.t,c.end);
+    observed(sessionKey(c),c.purpose==='compaction'?'compaction':'model',c.t,c.end);
     const p=byId.get(`${sessionKey(c)}|${c.prev}`);
     if(p?.end!=null && c.cause==='user' && c.inputAt!=null && c.inputAt>=p.end && c.inputAt<=c.t){
       observed(sessionKey(c),'awaitUser',p.end,c.inputAt);
@@ -64,16 +65,17 @@ export function analyzeIntervals({window,calls,tools=[],compactions=[],coverage}
     rows.push({session:id,from,to,...part});
   }
   const totalMs=Object.values(totals).reduce((a,b)=>a+b,0);
-  return {kind:'trace-analytics/intervals',window,codeVersion:ctx.codeVersion,scope:'Pi and Codex session-local elapsed coverage',
-    totalMs,totals,bySource:['pi','codex'].map(source=>({source,sessions:rows.filter(r=>r.session.startsWith(source+'|')).length,totals:Object.fromEntries(PHASES.map(p=>[p,rows.filter(r=>r.session.startsWith(source+'|')).reduce((s,r)=>s+r.ms[p],0)]))})),overlapMs,sessions:rows.length,missingCallTiming,unknownToolTiming,coverage,
+  return {kind:'trace-analytics/intervals',window,codeVersion:ctx.codeVersion,scope:'Pi, Pi Roam and Codex session-local elapsed coverage',
+    totalMs,totals,bySource:SOURCES.map(source=>({source,sessions:rows.filter(r=>r.session.startsWith(source+'|')).length,totals:Object.fromEntries(PHASES.map(p=>[p,rows.filter(r=>r.session.startsWith(source+'|')).reduce((s,r)=>s+r.ms[p],0)]))})),overlapMs,sessions:rows.length,missingCallTiming,unknownToolTiming,coverage,
     outcomes:Object.values(outcomes).map(({durations,...r})=>({...r,timed:durations.length,
       sumProxyMs:durations.reduce((a,b)=>a+b,0),p50Ms:quantile(durations,.5),p90Ms:quantile(durations,.9)})),
     rows,notes:[
-      'Pi tool waiting uses response-end to result proxies; Codex uses tool item start/end events. Neither is CPU time; parallel tools can overlap.',
+      'Pi tool waiting uses response-end to result proxies; Pi Roam records how long each tool ran; Codex uses tool item start/end events. None is CPU time; parallel tools can overlap.',
       'Elapsed totals partition each observed session envelope. They are not operator wall-clock time or a sum of CPU execution times.',
       'Await-user is a logged user-input gap proxy, not proof of human inactivity. Other gaps remain unclassified.',
       'No idle tail is invented after the last observed event. Missing timing is not zero.',
       'Timeout classification requires an explicit timeout status or wrapper message. A signal exit alone remains a failure; timeout counts are lower bounds when the source omits the reason.',
+      ...(coverage?.some(c=>c.source==='pi-roam'&&c.tools)?['In Pi Roam a subagent is a session of its own, so its hours add to those of the conversation that waits for it.']:[]),
       'Outcome-table duration sums are per-tool proxies and can overlap; use the phase partition for elapsed totals.',
     ]};
 }

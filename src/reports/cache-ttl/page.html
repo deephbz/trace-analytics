@@ -85,6 +85,7 @@
     <p class="sub">Width = share. Top bar: all logged tokens. Bottom bar: actual cost at API prices (in scope only). Hatched = cache writes estimated.</p>
     <div id="cov"></div>
     <p class="notes" id="cov-notes"></p>
+    <p class="notes" id="limits"></p>
   </section>
 
   <details><summary>Policies (what-if)</summary><div class="card">
@@ -462,6 +463,7 @@ function renderCoverage(C) {
   </svg><p class="sub" style="margin:4px 0 0">${segs.map((s) => `<span style="color:${color(s.R.key)}">●</span> ${esc(s.R.label)} ${tok(s.tokens)} · ${usd(s.cost)}`).join(" &nbsp; ")}${cov.excluded ? ` &nbsp; <span class="mute">■ excluded ${tok(cov.excluded)}: ${Object.keys(cov.excludedModels).map(esc).join(", ")}</span>` : ""}</p>`;
   const replay = routes.reduce((s, R) => s + R.cost[R.actualName ?? R.short.name], 0);
   const beyond = routes.filter((R) => R.beyond).map((R) => `${R.label} ${R.beyond}`).join(", ");
+  $("limits").textContent = (D.limits ?? []).join(" ");
   $("cov-notes").textContent = `Replaying each route under the policy it ran on costs ${usd(replay - costTot)} more than actual cost at API prices (${usd(costTot)}). The gap is turns that read cache after the nominal TTL (${beyond || "none"}); the replay counts them as misses. Scenarios on this page are compared with each other, not with actual cost.`;
 }
 

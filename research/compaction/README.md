@@ -21,9 +21,10 @@ node bin/trace-analytics.mjs compaction 2026-09-13T10:08:20Z 2026-10-11T10:08:20
 
 The derivations live in `src/analytics/compaction.mjs`; the record fields they
 read are defined in `src/record.mjs`. The outputs hold per-session rows from
-private logs, so they are generated locally and ignored by git. The findings in
-`src/reports/compaction/page.html` were written for 2026-09-13T10:08Z to
-2026-10-11T10:08Z.
+private logs, so they are generated locally and ignored by git. The page
+renders any window and holds no findings. The narrative page written for
+2026-09-13T10:08Z to 2026-10-11T10:08Z is in git:
+`git show 0ef3b1b:src/reports/compaction/page.html`.
 
 ## Sources and field semantics
 
@@ -32,6 +33,7 @@ private logs, so they are generated locally and ignored by git. The findings in
 | pi native | `compaction` entry with a summary | entry `usage`; cache split from the Magpie ledger (1-2 parallel requests whose output sums to the entry's) | Magpie ledger, else the entry gap (≤ 10 min) |
 | pi blackmagic | `compaction` entry, `details.state = remote_applied` | `details.usage`, no cache split | `details.latencyMs` |
 | Codex | `compacted` rollout item | `token_usage_record` with `response_id = compaction_response_id` | usage record time − last synchronous line |
+| Pi Roam | `pi.compaction` entry and task | the turn's `usage` when the conversation's own model wrote it; else not recorded | task start to end |
 | Claude Code | `compact_boundary` system entry | estimated (summary text chars / 3.6) | `compactMetadata.durationMs` |
 
 The next request is the first call under the compaction on the session's

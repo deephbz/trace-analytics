@@ -20,7 +20,8 @@
 // so its calls group under gateway/<route>, apart from agent-side routes.
 
 import { prompt, wall } from "../record.mjs";
-import { quantile } from "./stats.mjs";
+import { limits } from "./limits.mjs";
+import { groupBy, quantile } from "./stats.mjs";
 
 /** A pause between streamed updates that counts as a stall. pi-tps uses the same value. */
 export const STALL_MS = 500;
@@ -281,6 +282,24 @@ export function seasonality(rows) {
 /** The calls this study measures. */
 export const timed = (c) => c.ttft > 0 && c.out > 0;
 
+/** Calls with a wall time but no first-token time: they have an end-to-end speed and nothing else. */
+export const untimed = (c) => !(c.ttft > 0) && c.purpose === "turn" && e2e(c) != null;
+
+/** End-to-end speed per source and route of the untimed calls. Kept apart from `routes`: the populations differ. */
+function endToEndOnly(rows) {
+  const out = [];
+  for (const rs of groupBy(rows, (r) => `${r.source}|${r.route}`).values()) {
+    if (rs.length < MIN_CALLS) continue;
+    const v = rs.map(e2e), w = rs.map(wall);
+    out.push({
+      source: rs[0].source, route: rs[0].route, calls: rs.length,
+      p25: q(v, 0.25), p50: q(v, 0.5), p75: q(v, 0.75), pooled: (sum(rs.map((r) => r.out)) / sum(w)) * 1000,
+      wallP50: q(w, 0.5), wallP90: q(w, 0.9), outP50: q(rs.map((r) => r.out), 0.5), contextP50: q(rs.map(context), 0.5),
+    });
+  }
+  return out.sort((a, b) => b.calls - a.calls);
+}
+
 /**
  * Speed result: per-route summaries, daily series, and per-call chart points.
  * data: load() output. The result is the canonical artifact; reports render it.
@@ -322,6 +341,8 @@ export function analyzeSpeed({ window, calls, coverage }, { codeVersion } = {}) 
     sources: coverage.map((c) => ({ adapter: c.source, ...c, calls: perSource(c.source), untimed: c.calls - perSource(c.source) })),
     source: { calls: rows.length, excludedRoutes: [...byRoute].filter(([, rs]) => rs.length < MIN_CALLS).map(([route, rs]) => ({ route, calls: rs.length })) },
     routes,
+    endToEndOnly: endToEndOnly(calls.filter((c) => c.t >= sinceMs && c.t < untilMs && untimed(c))),
+    limits: limits(coverage, ["timing"]),
     // All summarized routes pooled; read rel and ttftVariance, since e2e and ttft mix routes.
     seasonality: { regionBlocks: REGION_BLOCKS, all: seasonality(pooled) },
     points,

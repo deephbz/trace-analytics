@@ -12,9 +12,11 @@ import { claude } from "./claude.mjs";
 import { codex } from "./codex.mjs";
 import { magpie } from "./magpie.mjs";
 import { pi } from "./pi.mjs";
+import { piRoam } from "./pi-roam.mjs";
 import { scan } from "./scan.mjs";
 
-export const SOURCES = { pi, codex, claude, magpie };
+// pi before pi-roam: an imported session's record gives way to its original log's.
+export const SOURCES = { pi, "pi-roam": piRoam, codex, claude, magpie };
 
 /** Two sources' clocks for one request start differ by milliseconds; calls with equal output this close are one call. */
 export const SAME_MS = 1000;
@@ -60,9 +62,13 @@ export async function load({ sinceMs, untilMs = Date.now(), sources = SOURCES, u
   for (const name of order) {
     const adapter = sources[name];
     const { files, stats } = await scan(adapter, { sinceMs, useCache, cacheDir });
-    const cov = { source: name, ...stats, skipped: {}, calls: 0, compactions: 0, tools: 0, copies: 0, inOtherSource: 0 };
+    const cov = { source: name, ...stats, skipped: {}, calls: 0, compactions: 0, tools: 0, copies: 0, inOtherSource: 0, notLogged: adapter.notLogged ?? {}, unitemized: null };
     for (const [, e] of files) {
       for (const [k, n] of Object.entries(e.state.skipped ?? {})) cov.skipped[k] = (cov.skipped[k] ?? 0) + n;
+      if (e.state.unitemized) {
+        cov.unitemized ??= { usd: 0, tokens: 0, conversations: 0 };
+        for (const k of Object.keys(cov.unitemized)) cov.unitemized[k] += e.state.unitemized[k];
+      }
       for (const r of resolve(e.records)) {
         const identity = `${r.kind}|${r.kind === "call" ? callIdentity(r) : compactionIdentity(r)}`;
         if (seen.has(identity)) {
