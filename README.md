@@ -26,6 +26,8 @@ the same pipeline on shared adapters. The independent interval study adds tool w
   read records only, so a new harness needs only an adapter.
 - **Reports** (`src/reports/`) render a result as text and as a page. They never
   read sources.
+- **The Studies app** ([`roam/`](roam/README.md)) shows the four studies inside Pi Roam.
+  It runs the command and shows the page that the command writes.
 - `src/pipeline.mjs` wires the layers per study. `test/boundaries.test.mjs`
   enforces the import rules.
 

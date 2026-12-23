@@ -1,0 +1,76 @@
+/* One bar over the result, which fills the rest. The result is a page of its own with its own colours. */
+.app {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	box-sizing: border-box;
+	block-size: 100%;
+	min-block-size: 0;
+	min-inline-size: 0;
+	padding: 0.75rem;
+	color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-canvas);
+}
+.bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 1rem;
+}
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin-inline-start: auto;
+}
+.until,
+.muted,
+.note {
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+}
+.note {
+	overflow-wrap: anywhere;
+}
+.frame {
+	flex: 1;
+	min-block-size: 0;
+	inline-size: 100%;
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 0.5rem;
+}
+.field {
+	display: flex;
+	inline-size: 100%;
+	flex-direction: column;
+	gap: 0.25rem;
+}
+.input {
+	inline-size: 100%;
+}
+.select {
+	min-block-size: 2.25rem;
+	max-inline-size: 100%;
+	padding-inline: 0.5rem;
+	color: inherit;
+	/* 1rem keeps a phone from zooming in on focus. */
+	font: inherit;
+	font-size: 1rem;
+	background: var(--semantic-color-background-canvas);
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 0.375rem;
+}
+@media (width < 48rem) {
+	.app {
+		padding: 0.5rem;
+	}
+	.actions {
+		inline-size: 100%;
+		margin: 0;
+	}
+	.until {
+		flex: 1;
+	}
+}
