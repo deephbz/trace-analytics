@@ -1,6 +1,15 @@
 // Compaction report as a text table. Input: analyzeCompaction's result. The page
 // (page.html) holds the narrative; this is the summary for a terminal.
 
+/** The columns of a compaction row that the page reads. */
+const PAGE_COLUMNS = ["iso", "harness", "group", "model", "trigger", "ctx_pre", "req_in_total", "req_cache_read", "req_out", "wall_ms", "cost", "cost_lo", "cost_hi", "ctx_next", "handoff_calls", "tokens_source"];
+
+/** What the page embeds: the statistics, and those columns with a missing value left out. */
+export const compactionPage = (res) => ({
+  stats: res.stats,
+  rows: res.rows.map((r) => Object.fromEntries(PAGE_COLUMNS.filter((c) => r[c] != null).map((c) => [c, r[c]]))),
+});
+
 const pct = (x) => (x == null ? "-" : `${(x * 100).toFixed(1)}%`);
 /** A share that some compactions have no figure for is a lower bound. */
 const share = (x, s, n) => (x != null && s[n] < s.compactions ? "≥" : "") + pct(x);

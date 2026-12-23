@@ -1,5 +1,18 @@
 // Speed report as a text table. Input: the speed result (src/analytics/speed.mjs).
 
+import { thin } from "../../analytics/stats.mjs";
+
+/** Calls a written page draws one by one, over all routes. Everything it prints covers every call. */
+const MAX_POINTS = 6000;
+
+/** What the written page embeds: the result with a sample of its per-call points, spread over the routes. */
+export function speedPage(rep) {
+  if (rep.points.length <= MAX_POINTS) return rep;
+  const byRoute = Map.groupBy(rep.points, (p) => p[1]);
+  const points = [...byRoute.values()].flatMap((own) => thin(own, Math.floor(MAX_POINTS / byRoute.size)));
+  return { ...rep, points, drawn: { points: points.length, calls: rep.points.length } };
+}
+
 const sum = (xs) => xs.reduce((s, x) => s + x, 0);
 const f0 = (x) => (x == null ? "-" : Math.round(x).toLocaleString("en-US"));
 const s1 = (ms) => (ms == null ? "-" : (ms / 1000).toFixed(1));

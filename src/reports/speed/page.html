@@ -451,7 +451,7 @@ function render() {
   tabs(); cards(r); scatter(r, pts); daily(r); stallHist(pts);
   const dec = pts.map((p) => p[P.decode]).filter((x) => x != null && x > 0);
   const d = r.summary.decode;
-  $("decnote").innerHTML = d.identifiable ? `Visible tok/s per call, log scale. ${dec.length} calls.` : d.reason === "held delivery" ? `<span style="color:${css("--held")}">Not identifiable: ${pct(d.heldShare)} of trusted windows were held.</span> The bars show the remaining calls, which still overstate speed.` : `<span style="color:${css("--held")}">Not identifiable: ${d.reason}.</span>`;
+  $("decnote").innerHTML = d.identifiable ? `Visible tok/s per call, log scale. ${dec.length} calls${R.drawn ? " sampled for this chart" : ""}.` : d.reason === "held delivery" ? `<span style="color:${css("--held")}">Not identifiable: ${pct(d.heldShare)} of trusted windows were held.</span> The bars show the remaining calls, which still overstate speed.` : `<span style="color:${css("--held")}">Not identifiable: ${d.reason}.</span>`;
   hist($("dechist"), dec, { log: true, xl: "visible output tok/s", fmt: (x) => f0(x), marks: d.identifiable ? [[d.p50, `p50 ${f0(d.p50)}`]] : [] });
 }
 

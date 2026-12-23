@@ -1,6 +1,7 @@
 // Cache TTL report: the text table and the web payload. Input: analyzeCacheTtl's result.
 
 import { POLICIES, SCENARIOS } from "../../analytics/cache-ttl/policies.mjs";
+import { cacheView } from "../../analytics/cache-ttl/view.mjs";
 
 /** Payload for the web view. The browser reruns sim.mjs so prices and policies stay editable. */
 export function cacheTtlPayload(bt, { catalogSource } = {}) {
@@ -19,6 +20,12 @@ export function cacheTtlPayload(bt, { catalogSource } = {}) {
     rows: t.rows,
     warm: t.warm,
   };
+}
+
+/** What a written report embeds: the payload with its results in place of the requests. */
+export function cacheTtlWritten(bt, opts) {
+  const { rows, warm, ...rest } = cacheTtlPayload(bt, opts);
+  return { ...rest, view: cacheView({ rows, warm, models: rest.models }, rest.prices, rest.policies, bt.prep) };
 }
 
 const usd = (n) => `$${n.toFixed(2)}`;

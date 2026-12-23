@@ -26,6 +26,7 @@
   .scroll { max-height:520px; overflow:auto; border:1px solid var(--line); border-radius:6px; }
   .scroll table { margin:0; } .scroll th { position:sticky; top:0; background:var(--bg); }
   .key span.dot { margin-left:12px; } td.nw, #t-model td, #t-model th { white-space:nowrap; }
+  @media (max-width:700px) { body { padding:16px 14px 48px; } .grid2 { grid-template-columns:minmax(0,1fr); } table { display:block; overflow-x:auto; } .scroll table { display:table; } }
 </style>
 </head>
 <body>

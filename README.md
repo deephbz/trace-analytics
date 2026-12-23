@@ -117,12 +117,17 @@ node bin/trace-analytics.mjs <study> [since] --serve [--port n] [--no-open]
 |---|---|---|---|---|
 | `intervals` | Where does session time go: models, tools, input gaps, residuals? | 14d | pi, pi-roam, codex | `data.json`, `report.html` |
 | `speed` | How fast are calls, and where does call time go? | 14d | pi, pi-roam, codex, claude, magpie | `report.json`, `report.html` |
-| `cache-ttl` | Which cache retention would have cost least, per route? | 7d | pi, pi-roam | `data.json` (page: `--serve`) |
+| `cache-ttl` | Which cache retention would have cost least, per route? | 7d | pi, pi-roam | `data.json`, `conditional.json`, `report.html` |
 | `compaction` | How often do agents compact, at what cost and wait? | 28d | pi, pi-roam, codex, claude, magpie | `compactions.jsonl`, `stats.json`, `totals.json`, `report.html` |
 
 `since`, `until`: `14d`, `12h`, `2026-09-26` (UTC midnight), or ISO time. Output
 goes to `results/<study>/<since>_<until>/` by default. `--serve` rebuilds the result
 on request, at most every 5 s; a relative `since` rolls with the clock.
+
+A `report.html` is one self-contained file. It holds results, not requests, so it stays
+under 2 MB for months of logs. Its figures cover every call. Only a chart that draws calls one by
+one shows a sample, and it says so. The `cache-ttl` page takes edited prices and policies in the
+live view (`--serve`) only, because that reruns the simulation.
 
 In pi, `/ttl-backtest [since] [until] [--prices file] [--no-serve] [--no-open]`
 (`src/pi-extension.mjs`) runs the cache-ttl study with the live model registry's
