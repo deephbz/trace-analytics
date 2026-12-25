@@ -3,12 +3,13 @@
 // Order: explicit override > API vendor catalog entry (anthropic / openai) by normalized id.
 // Prices are $/M tokens: { input, output, cacheRead, cacheWrite, tiers? }.
 
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { vendorOf } from "./rates.mjs";
 
 const AGENT_DIR = join(homedir(), ".pi", "agent");
+const ROAM_CLI = join(homedir(), ".local", "bin", "pi-roam");
 /** Where the pi extension snapshots the live price catalog for the CLI (the TTL backtester's old state dir). */
 export const CATALOG_DIR = join(AGENT_DIR, "ttl-backtester");
 
@@ -20,8 +21,26 @@ export function catalogFromRegistry(registry) {
   return registry.getAll().map((m) => ({ provider: m.provider, id: m.id, cost: m.cost }));
 }
 
-/** Offline catalog for the CLI: extension snapshot, else models-store.json + models.json. */
-export async function catalogFromDisk(stateDir) {
+/**
+ * Offline catalog for the CLI: extension snapshot, else models-store.json + models.json. Pi Roam's
+ * own catalog then adds the models those lack, because a snapshot does not know newer models.
+ */
+export async function catalogFromDisk(stateDir, { roam = ROAM_CLI } = {}) {
+  const base = await baseCatalog(stateDir);
+  const known = new Set(base.models.filter((m) => priced(m.cost)).map((m) => `${m.provider}:${norm(m.id)}`));
+  const added = (await roamCatalog(roam)).filter((m) => !known.has(`${m.provider}:${norm(m.id)}`));
+  return added.length ? { models: [...base.models, ...added], source: `${base.source}; newer models from Pi Roam's catalog` } : base;
+}
+
+/** Anthropic and OpenAI prices in the installed Pi Roam runtime, found from its CLI link; [] without one. */
+async function roamCatalog(cli) {
+  const root = await realpath(cli).then(dirname, () => null);
+  if (!root) return [];
+  const files = await Promise.all(["anthropic", "openai"].map((p) => readJson(join(root, "packages", "ai", "dist", "providers", "data", `${p}.json`))));
+  return files.flatMap((byApi) => Object.values(byApi ?? {})).flatMap((models) => Object.values(models)).filter((m) => m.type !== "classifier" && priced(m.cost)).map((m) => ({ provider: m.provider, id: m.id, cost: m.cost }));
+}
+
+async function baseCatalog(stateDir) {
   const snap = await readJson(join(stateDir, "catalog.json"));
   if (Array.isArray(snap?.models)) return { models: snap.models, source: `extension snapshot ${snap.savedAt}` };
   const out = [];

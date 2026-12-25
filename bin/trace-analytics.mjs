@@ -4,7 +4,7 @@
 // trace-analytics <study> [since] --serve [--port n] [--no-open] [--prices file]
 //   Live view: the page reads a result rebuilt on request; `until` is always now.
 //
-// study: speed | cache-ttl | compaction
+// study: intervals | speed | cache-ttl | compaction
 // since, until: 14d, 12h, 2026-09-26 (UTC midnight), or ISO time. Defaults: the study's, now.
 // --prices: price overrides { "<provider/model>|<model>": { input, output, cacheRead, cacheWrite } }.
 // Prices come from the pi extension's catalog snapshot, else ~/.pi/agent/models-store.json + models.json.

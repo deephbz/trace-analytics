@@ -7,6 +7,7 @@
   "exports": { "./transcript": "./src/sources/transcript.mjs", "./package.json": "./package.json", "./*": "./*" },
   "bin": { "trace-analytics": "./bin/trace-analytics.mjs", "sessions": "./bin/sessions.mjs" },
   "pi": { "extensions": ["./src/pi-extension.mjs"] },
+  "chord": { "plugins": ["roam"] },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "speed": "node bin/trace-analytics.mjs speed",

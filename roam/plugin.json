@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "hc.studies",
+	"version": "0.1.0",
+	"title": "Studies",
+	"description": "Where session time goes, call speed, prompt-cache retention and compaction, measured from this machine's agent logs.",
+	"icon": "monitoring",
+	"requires": ["pi.coding", "pi.html-widgets", "pi.sessions", "pi.sign-in"]
+}

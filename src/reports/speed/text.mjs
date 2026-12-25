@@ -1,5 +1,18 @@
 // Speed report as a text table. Input: the speed result (src/analytics/speed.mjs).
 
+import { thin } from "../../analytics/stats.mjs";
+
+/** Calls a written page draws one by one, over all routes. Everything it prints covers every call. */
+const MAX_POINTS = 6000;
+
+/** What the written page embeds: the result with a sample of its per-call points, spread over the routes. */
+export function speedPage(rep) {
+  if (rep.points.length <= MAX_POINTS) return rep;
+  const byRoute = Map.groupBy(rep.points, (p) => p[1]);
+  const points = [...byRoute.values()].flatMap((own) => thin(own, Math.floor(MAX_POINTS / byRoute.size)));
+  return { ...rep, points, drawn: { points: points.length, calls: rep.points.length } };
+}
+
 const sum = (xs) => xs.reduce((s, x) => s + x, 0);
 const f0 = (x) => (x == null ? "-" : Math.round(x).toLocaleString("en-US"));
 const s1 = (ms) => (ms == null ? "-" : (ms / 1000).toFixed(1));
@@ -9,6 +22,13 @@ export function speedText(rep) {
   const L = [];
   L.push(`speed  ${rep.window.since.slice(0, 16)} -> ${rep.window.until.slice(0, 16)} UTC  ${rep.source.calls} calls`);
   for (const s of rep.sources) L.push(`  ${s.adapter.padEnd(6)} ${String(s.calls).padStart(6)} timed calls (${s.untimed} untimed) from ${s.inWindow} files: ${s.reused} reused, ${s.appended} appended, ${s.full} read whole, ${(s.bytes / 1e6).toFixed(1)} MB in ${s.ms} ms`);
+  for (const x of rep.limits) L.push(`  ${x}`);
+  if (rep.endToEndOnly.length) {
+    L.push("");
+    L.push("Without first-token time (tok/s, request -> end)       calls    p25    p50    p75  pooled  wall p50 (s)  out p50");
+    for (const r of rep.endToEndOnly) L.push(`${`${r.source} ${r.route}`.padEnd(50)} ${String(r.calls).padStart(9)} ${[r.p25, r.p50, r.p75, r.pooled].map((x) => f0(x).padStart(6)).join(" ")} ${s1(r.wallP50).padStart(13)} ${f0(r.outP50).padStart(8)}`);
+  }
+  if (!rep.routes.length) return L.join("\n");
   L.push("");
   L.push("End-to-end (output tok/s, request -> end)  calls    p25    p50    p75  pooled");
   for (const { route, summary: { e2e: e } } of rep.routes) {

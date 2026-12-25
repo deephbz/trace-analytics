@@ -80,6 +80,8 @@
   .card { padding:16px; background:var(--panel); min-width:0; font-size:12px; }
   .card b { font:800 26px/1.2 Arial,Helvetica,sans-serif; display:block; margin:12px 0; }
   .warn { color:var(--held); }
+  [hidden] { display:none!important; }
+  #untimed-table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; } #untimed-table :is(th,td) { padding:8px 10px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; } #untimed-table :is(th,td):nth-child(-n+2) { text-align:left; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--line); }
   .grid2 > div { background:var(--bg); min-width:0; padding:24px 16px; }
   .grid2 h2 { font-size:22px; margin:0 0 16px; }
@@ -131,6 +133,12 @@
 <div class="intro"><h1>Route speed.</h1><p>Output per second, from request to response.<br>Compare the median. Inspect what made you wait.</p></div>
 <div class="m" id="head"></div>
 <div class="instruments" id="instruments" aria-label="Route median speeds"></div>
+
+<section id="untimed" hidden>
+<div class="section-head"><h2>End-to-end speed only</h2><p class="m">These calls record a request start and end, but no first token. They are not in the routes on this page.</p></div>
+<div class="chart-scroll"><table id="untimed-table"></table></div>
+<div class="notes" id="untimed-notes"></div>
+</section>
 
 <section id="time">
 <div class="section-head"><h2>Where call time goes</h2><p class="m">Fastest to slowest. Compare output speed against the time spent waiting, decoding, and stalled.</p></div>
@@ -419,14 +427,23 @@ function prov() {
   const c = R.constants, s = R.source;
   $("prov").innerHTML = `<p>Formulas live in <code>src/analytics/speed.mjs</code>; this page renders <code>report.json</code>.</p><ul>
   <li><b>End-to-end</b>: all output tokens, reasoning included, over wall time from request start to the end of the response. Per-call quantiles; <i>pooled</i> is total output over total wall time.</li>
-  <li><b>TTFT</b>: request start to first streamed content of any kind, reasoning included. pi: as pi-tps measures it. codex: last input line to the first model item's start; Codex's own TTFT counts the first visible message instead.</li>
+  <li><b>TTFT</b>: request start to first streamed content of any kind, reasoning included. pi: as pi-tps measures it. Pi Roam: as AmPi's timing plugin saw it, in steps of 100 ms, so about 0.1 s late. codex: last input line to the first model item's start; Codex's own TTFT counts the first visible message instead.</li>
   <li><b>TTFT floor</b>: ln TTFT = a + b·context, fitted to the ${c.FLOOR_Q} quantile of equal-count context bins. <b>TTFT variance</b> = TTFT − floor: queueing, stalls before the first token, hidden reasoning, or buffered generation.</li>
   <li><b>Stall during decoding</b>: a pause of ${c.STALL_MS} ms or more between the first token and the last update. Hidden reasoning also shows as one, so stall statistics use calls without reasoning. <b>Stall after last token</b>: time from the last streamed update to the end of the response.</li>
   <li><b>Decoding incl. stalls</b>: first content to the end of the call, where the source has no per-update timing. Codex rollouts time whole items; the Magpie ledger keeps only TTFT and the call's end.</li>
   <li><b>gateway/…</b> routes: calls from the Magpie ledger that no session source has, timed at the gateway, so without the agent's own time.</li>
-  <li><b>Decoding</b>: the first token to the last update, less stalls. <b>Decode speed</b> = (output − reasoning) / decoding. Only calls whose stream window pi-tps trusts and that are not held.</li>
+  <li><b>Decoding</b>: the first token to the last update, less stalls. <b>Decode speed</b> = (output − reasoning) / decoding. Only calls with a trusted stream window that are not held. pi: trusted by pi-tps. Pi Roam: streams of 2 s or more, because the window is seen up to 0.2 s short; decode speed then reads up to about 10% high. Nothing is corrected.</li>
   <li><b>Held delivery</b>: content flowed in under 1/${c.HELD_SHARE} of the call. A route above ${pct(c.MAX_HELD)} held calls has no identifiable decode speed.</li></ul>
   <p>Sources: ${R.sources.map((x) => `<b>${x.adapter}</b> ${x.calls.toLocaleString()} calls from ${x.inWindow} files (skipped: ${JSON.stringify(x.skipped)})`).join("; ")}. Routes under ${c.MIN_CALLS} calls left out: ${s.excludedRoutes.map((r) => `${r.route} (${r.calls})`).join(", ") || "none"}.</p>`;
+}
+
+// Calls that only have a request start and end: an end-to-end speed, nothing to split.
+function endToEndOnly() {
+  const rows = R.endToEndOnly ?? [];
+  $("untimed").hidden = !rows.length;
+  $("untimed-table").innerHTML = `<tr><th>source</th><th>route</th><th>calls</th><th>tok/s p25</th><th>p50</th><th>p75</th><th>wall p50</th><th>wall p90</th><th>output p50</th><th>context p50</th></tr>`
+    + rows.map((r) => `<tr><td>${r.source}</td><td>${r.route}</td><td>${f0(r.calls)}</td><td>${f0(r.p25)}</td><td><b>${f0(r.p50)}</b></td><td>${f0(r.p75)}</td><td>${s1(r.wallP50)}</td><td>${s1(r.wallP90)}</td><td>${f0(r.outP50)}</td><td>${f0(r.contextP50)}</td></tr>`).join("");
+  $("untimed-notes").textContent = (R.limits ?? []).join(" ");
 }
 
 function render() {
@@ -434,7 +451,7 @@ function render() {
   tabs(); cards(r); scatter(r, pts); daily(r); stallHist(pts);
   const dec = pts.map((p) => p[P.decode]).filter((x) => x != null && x > 0);
   const d = r.summary.decode;
-  $("decnote").innerHTML = d.identifiable ? `Visible tok/s per call, log scale. ${dec.length} calls.` : d.reason === "held delivery" ? `<span style="color:${css("--held")}">Not identifiable: ${pct(d.heldShare)} of trusted windows were held.</span> The bars show the remaining calls, which still overstate speed.` : `<span style="color:${css("--held")}">Not identifiable: ${d.reason}.</span>`;
+  $("decnote").innerHTML = d.identifiable ? `Visible tok/s per call, log scale. ${dec.length} calls${R.drawn ? " sampled for this chart" : ""}.` : d.reason === "held delivery" ? `<span style="color:${css("--held")}">Not identifiable: ${pct(d.heldShare)} of trusted windows were held.</span> The bars show the remaining calls, which still overstate speed.` : `<span style="color:${css("--held")}">Not identifiable: ${d.reason}.</span>`;
   hist($("dechist"), dec, { log: true, xl: "visible output tok/s", fmt: (x) => f0(x), marks: d.identifiable ? [[d.p50, `p50 ${f0(d.p50)}`]] : [] });
 }
 
@@ -566,7 +583,14 @@ function season() {
   linkFocus("season");
 }
 
-function all() { head(); liveStatus(); instruments(); budget(); season(); prov(); render(); }
+function all() {
+  head(); liveStatus(); endToEndOnly();
+  // Without a route that times its first token there is nothing to split or chart.
+  const timed = R.routes.length > 0;
+  for (const id of ["instruments", "time", "hours", "routebox"]) $(id).hidden = !timed;
+  if (timed) { instruments(); budget(); season(); render(); }
+  prov();
+}
 
 async function poll() {
   try {

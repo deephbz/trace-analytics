@@ -5,7 +5,7 @@
 // is an analytics choice. Times are epoch ms; tokens are counts.
 //
 // CALL: one model request, as one source saw it.
-//   source      adapter that read it: "pi", "codex", "claude", or "magpie" (the gateway ledger)
+//   source      adapter that read it: "pi", "pi-roam", "codex", "claude", or "magpie" (the gateway ledger)
 //   session     session id; null for gateway records
 //   role        the session's role: "main", "subagent", or the harness's own label
 //               (Codex "guardian_review", "automation", ...); null when unknown
@@ -16,7 +16,7 @@
 //   prev        id of the nearest earlier call on this call's conversation path, same
 //               session; null at the root or when the path is not known
 //   reset       what lies between prev and this call: "compaction", "branch" (a branch
-//               summary), or null. The prompt prefix of prev is then not this call's prefix.
+//               summary, or a Pi Roam context reset), or null. The prompt prefix of prev is then not this call's prefix.
 //   compaction  id of the compaction when reset is "compaction"; null otherwise
 //   cause       the input this request answers: "user", "tool", "compaction", "other";
 //               null when unknown
@@ -27,11 +27,13 @@
 //   t           request start
 //   end         end of the response; null when unknown
 //   ttft        ms from request start to the first streamed content; null when unknown
-//   stream      ms of the streamed window: second update to last (pi-tps), or first model
+//   stream      ms of the streamed window: second update to last (pi-tps), first to last
+//               update seen (Pi Roam with AmPi's timing plugin), or first model
 //               item's start to the last one's end (codex); null when unknown
 //   stall       ms of pauses >= 500 ms inside the stream; null when the source cannot see them
 //   stalls      count of stall episodes; null as stall
-//   streamValid the source trusts `stream` as a time span (pi-tps guard); false otherwise
+//   streamValid the source trusts `stream` as a time span (pi-tps guard; Pi Roam: long against the
+//               step in which it was observed); false otherwise
 //   input       prompt tokens neither read from nor written to the cache. Routes that do
 //               not report cache writes fold them in here.
 //   cacheRead   prompt tokens read from the cache
@@ -43,13 +45,14 @@
 //   stop        stop reason; null when unknown
 //   cost        USD the harness logged at request time; null when not logged
 //
-// TOOL: one tool result (Pi) or completed tool item (Codex).
+// TOOL: one tool result (Pi, Pi Roam) or completed tool item (Codex).
 //   source, session, id: owning source and result entry identity
 //   call: requesting assistant call id, or null when its record is missing
 //   name: logged tool name; no arguments or output content
 //   t, end: response-end to result-entry interval when available; otherwise end only
 //   duration: ms between these anchors, or null (never a configured timeout)
 //   timing: "response-to-result-proxy" includes execution plus scheduling/overhead;
+//           "execution-duration" is Pi Roam's measured run, ending at the result;
 //           "execution-events" uses Codex item start/end events;
 //           "unknown" has no start. Parallel intervals can overlap.
 //   outcome: success | failure | timeout | cancelled | unknown, from logged status.
@@ -61,8 +64,10 @@
 //   t           when the compaction was recorded (its end)
 //   prev        id of the last call before it on its conversation path; null when unknown
 //   method      "pi-native" (pi's summarizer), "pi-blackmagic" (remote Codex compaction from
-//               pi), "codex-remote", "claude-summary"
-//   trigger     the harness's label: "auto", "manual", "threshold", "hc-auto-compact",
+//               pi), "codex-remote", "claude-summary"; in Pi Roam "roam-turn" (the conversation's
+//               own model, in a logged turn), "roam-summarizer" (Pi Roam's, although a
+//               turn ran), "roam-unknown" (no turn logged)
+//   trigger     the harness's label: "auto", "manual", "threshold", "overflow", "hc-auto-compact",
 //               "turn-start", "mid-turn"; null when unknown
 //   model       model that compacted; null when the record does not name it
 //   before      context tokens before compaction, as the harness counted them
@@ -76,7 +81,8 @@
 //   handoff     keys of turn CALLs the harness spent preparing it (hc-auto-compact); [] otherwise
 //   handoffStart  time the handoff began; null without a handoff
 //   detail      source-specific facts: retainedItems, summaryChars, gapMs (time since the
-//               previous session entry), retention, artifactChars
+//               previous session entry), retention, artifactChars, waited (Pi Roam: the
+//               conversation stood still for it; null when unknown)
 
 // SESSION: one harness Session. id is <harness>:<native id>; session is native.
 //   reader: protocol version on every CLI record; harness: pi | claude | codex.

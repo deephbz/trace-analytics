@@ -10,6 +10,7 @@
 // them as before. Costs are list prices for every call, subscription traffic included.
 
 import { modelOf, prompt, wall } from "../record.mjs";
+import { limits } from "./limits.mjs";
 import { usd } from "./rates.mjs";
 import { groupBy, ols, pearson, quantile, spearman, sum } from "./stats.mjs";
 
@@ -19,15 +20,19 @@ export const CHARS_PER_TOKEN = 3.6;
 export const WARM_S = 3600;
 /** A pi gap to the previous entry over this holds user idle time (manual /compact): no wall time. */
 export const MAX_GAP_MS = 600_000;
+/** A pi gap in which the summary would have come faster than this is no request: an extension wrote its own entry just before. */
+export const MAX_TPS = 500;
 /** Below this implied output speed, a wall time holds waiting (a sub-agent idle until its parent wrote). */
 export const MIN_TPS = 5;
+/** Wall times the harness measured itself: the rule above does not apply. */
+const MEASURED_WALL = new Set(["compactMetadata.durationMs", "compaction task start to end"]);
 /** Ordinary calls with at least this much output give a model's ordinary decode speed. */
 export const LONG_OUT = 1500;
 /** A compaction that left the next request at over this share of the old context did not apply. */
 export const APPLIED = 0.9;
 
-const METHOD = { "pi-native": "pi-native-summary", "pi-blackmagic": "pi-blackmagic", "codex-remote": "codex-remote", "claude-summary": "cc-summary" };
-const HARNESS = { pi: "pi", codex: "codex", claude: "claude-code" };
+const METHOD = { "pi-native": "pi-native-summary", "pi-blackmagic": "pi-blackmagic", "codex-remote": "codex-remote", "claude-summary": "cc-summary", "roam-turn": "roam-own-turn", "roam-summarizer": "roam-summarizer", "roam-unknown": "roam-writer-not-recorded" };
+const HARNESS = { pi: "pi", "pi-roam": "pi-roam", codex: "codex", claude: "claude-code" };
 /** Codex's own label for a user's thread is "user"; the protocol's is "main". */
 const roleOf = (r) => (r.source === "codex" ? (r.role === "main" ? "user" : r.role) : "main");
 const population = (r) => (r.source === "codex" ? `codex:${roleOf(r)}` : HARNESS[r.source]);
@@ -124,9 +129,9 @@ export function compactionRows({ window, calls, compactions }, price) {
       row.cost_hi = cost(row.model, tin, 0, 0, tout); // none of it
       row.cost = null;
     } else if (k.method === "pi-native") {
-      let { input: unc = 0, cacheRead: cr = 0, cacheWrite: cw = 0, out = 0 } = u ?? {};
+      let { input: unc = null, cacheRead: cr = null, cacheWrite: cw = null, out = null } = u ?? {};
       Object.assign(row, {
-        req_uncached: unc, req_cache_read: cr, req_cache_write: cw, req_in_total: unc + cr + cw, req_out: out,
+        req_uncached: unc, req_cache_read: cr, req_cache_write: cw, req_in_total: u ? unc + cr + cw : null, req_out: out,
         req_reasoning: u?.reasoning ?? null, tokens_source: u ? "logged" : "missing", summary_chars: k.detail.summaryChars,
       });
       const led = k.calls.map((x) => byKey.get(x)).filter(Boolean);
@@ -134,16 +139,19 @@ export function compactionRows({ window, calls, compactions }, price) {
         const start = Math.min(...led.map((c) => c.t));
         // The ledger has the cache split pi folds into input.
         [unc, cr, cw] = [sum(led.map((c) => c.input)), sum(led.map((c) => c.cacheRead)), sum(led.map((c) => c.cacheWrite))];
+        out ??= sum(led.map((c) => c.out));
         Object.assign(row, {
           model: led[0].route, wall_ms: Math.max(...led.map((c) => c.end)) - start, ttft_ms: Math.min(...led.map((c) => c.ttft ?? 1e9)),
           wall_source: "magpie ledger", summarizer_requests: led.length,
-          req_uncached: unc, req_cache_read: cr, req_cache_write: cw, req_in_total: unc + cr + cw, tokens_source: "magpie ledger",
+          req_uncached: unc, req_cache_read: cr, req_cache_write: cw, req_in_total: unc + cr + cw, req_out: out, tokens_source: "magpie ledger",
         });
       } else {
         const gap = k.detail.gapMs;
-        Object.assign(row, { model: prev?.route ?? null, wall_ms: gap && gap < MAX_GAP_MS ? gap : null, wall_source: "gap to previous entry (upper bound)" });
+        const tooShort = gap != null && (u?.out ?? (k.detail.summaryChars ?? 0) / CHARS_PER_TOKEN) >= (MAX_TPS * gap) / 1000;
+        if (tooShort) bump(dropped, `${row.harness}: wall time not recorded (another entry was written just before)`);
+        Object.assign(row, { model: prev?.route ?? null, wall_ms: gap && !tooShort && gap < MAX_GAP_MS ? gap : null, wall_source: "gap to previous entry (upper bound)" });
       }
-      row.cost = u ? cost(row.model, unc, cr, cw, out) : null;
+      row.cost = out != null ? cost(row.model, unc, cr, cw, out) : null;
     } else if (k.method === "codex-remote") {
       row.retained_items = k.detail.retainedItems;
       if (u) {
@@ -154,6 +162,13 @@ export function compactionRows({ window, calls, compactions }, price) {
         });
         row.cost = cost(row.model, u.input, u.cacheRead, row.req_cache_write, u.out);
       } else row.tokens_source = "missing";
+    } else if (k.source === "pi-roam") {
+      Object.assign(row, {
+        session_model: prev?.route ?? null, req_in_total: u?.prompt ?? null, req_uncached: u?.input ?? null, req_cache_read: u?.cacheRead ?? null,
+        req_cache_write: u?.cacheWrite ?? null, req_out: u?.out ?? null, req_reasoning: u?.reasoning ?? null, tokens_source: u ? "logged" : "missing",
+        wall_ms: k.wall, wall_source: "compaction task start to end", summary_chars: k.detail.summaryChars, blocked: k.detail.waited,
+      });
+      row.cost = u ? cost(row.model, u.input, u.cacheRead, u.cacheWrite, u.out) : null;
     } else {
       const schars = k.detail.summaryChars ?? 0;
       const gap = prevEnd != null && k.wall ? (k.t - k.wall - prevEnd) / 1000 : null;
@@ -173,11 +188,12 @@ export function compactionRows({ window, calls, compactions }, price) {
       Object.assign(row, { ctx_next: prompt(n), next_cache_read: n.cacheRead, next_uncached: n.input });
       if (k.source !== "codex") Object.assign(row, { next_cache_write: n.cacheWrite ?? 0, next_gap_s: round1((n.t - k.t) / 1000) });
     }
-    if (row.wall_ms && row.req_out && row.req_out / (row.wall_ms / 1000) < MIN_TPS && row.wall_source !== "compactMetadata.durationMs") {
+    if (row.wall_ms && row.req_out && row.req_out / (row.wall_ms / 1000) < MIN_TPS && !MEASURED_WALL.has(row.wall_source)) {
       Object.assign(row, { wall_ms: null, wall_dropped: `implied output rate < ${MIN_TPS} tok/s` });
       bump(dropped, `${row.harness}: wall time dropped (idle in gap)`);
     }
     row.iso = new Date(k.t).toISOString().slice(0, 19) + "Z";
+    row.group = group(row);
     row.applied = row.ctx_next && row.ctx_pre ? row.ctx_next < APPLIED * row.ctx_pre : null;
     rows.push(row);
   }
@@ -229,12 +245,12 @@ export function compactionTotals({ window, calls, compactions }, price) {
 
 // ---- stats
 
-export const ORDER = ["pi native summary", "pi blackmagic", "codex (user thread)", "codex (sub-agent)", "codex (guardian_review)", "claude code"];
+export const ORDER = ["pi native summary", "pi blackmagic", "codex (user thread)", "codex (sub-agent)", "codex (guardian_review)", "claude code", "pi roam own turn", "pi roam summarizer", "pi roam (writer not recorded)"];
 
 /** Groups: harness x method; Codex split by role because sub-agents dominate its count. */
 export function group(r) {
   if (r.harness === "codex") return `codex (${r.role === "user" ? "user thread" : r.role === "subagent" ? "sub-agent" : r.role})`;
-  return { "pi-native-summary": "pi native summary", "pi-blackmagic": "pi blackmagic", "cc-summary": "claude code" }[r.method];
+  return { "pi-native-summary": "pi native summary", "pi-blackmagic": "pi blackmagic", "cc-summary": "claude code", "roam-own-turn": "pi roam own turn", "roam-summarizer": "pi roam summarizer", "roam-writer-not-recorded": "pi roam (writer not recorded)" }[r.method];
 }
 
 const POP = {
@@ -243,6 +259,7 @@ const POP = {
   "codex (sub-agent)": ["codex:subagent", (r) => r.harness === "codex" && r.role === "subagent"],
   "codex (guardian_review)": ["codex:guardian_review", (r) => r.harness === "codex" && r.role === "guardian_review"],
   "claude code": ["claude-code", (r) => r.harness === "claude-code"],
+  "pi roam": ["pi-roam", (r) => r.harness === "pi-roam"],
 };
 
 /** Percentile p in [0, 100] of the non-null values (NumPy's default). */
@@ -251,7 +268,7 @@ const median = (xs) => q(xs, 50);
 const costMid = (r) => (r.cost != null ? r.cost : r.cost_lo != null ? (r.cost_lo + r.cost_hi) / 2 : null);
 /** Compaction output speed: output over wall time less TTFT where TTFT is known. */
 const tps = (r) => (r.wall_ms && r.req_out ? r.req_out / ((r.wall_ms - (r.ttft_ms ?? 0)) / 1000) : null);
-const vendor = (r) => (String(r.model).includes("claude") ? "Anthropic" : "OpenAI");
+const vendor = (r) => (r.model == null ? "not recorded" : String(r.model).includes("claude") ? "Anthropic" : "OpenAI");
 const bm = (m) => String(m).split("/").pop();
 const uniq = (xs) => [...new Set(xs)].sort();
 
@@ -264,7 +281,7 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
     if (!rs) continue;
     const w = rs.filter((r) => r.wall_ms).map((r) => r.wall_ms / 1000);
     stats.groups[g] = {
-      n: rs.length, sessions: new Set(rs.map((r) => r.session)).size, models: uniq(rs.map((r) => bm(r.model))),
+      n: rs.length, sessions: new Set(rs.map((r) => r.session)).size, models: uniq(rs.filter((r) => r.model).map((r) => bm(r.model))),
       ctx_pre_p50: q(rs.map((r) => r.ctx_pre), 50), ctx_pre_p10: q(rs.map((r) => r.ctx_pre), 10), ctx_pre_p90: q(rs.map((r) => r.ctx_pre), 90),
       req_in_p50: q(rs.map((r) => r.req_in_total), 50), out_p50: q(rs.map((r) => r.req_out), 50),
       ctx_next_p50: q(rs.filter((r) => r.applied).map((r) => r.ctx_next), 50), not_applied: rs.filter((r) => r.applied === false).length,
@@ -277,7 +294,7 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
       ttft_p50: q(rs.filter((r) => r.ttft_ms).map((r) => r.ttft_ms / 1000), 50),
       out_tps_p50: q(rs.filter((r) => r.wall_ms && r.req_out && r.wall_ms > (r.ttft_ms ?? 0)).map(tps), 50),
       req_cache_read_share_p50: q(rs.filter((r) => r.req_cache_read != null && r.req_in_total).map((r) => r.req_cache_read / r.req_in_total), 50),
-      cost_p50: q(rs.map(costMid), 50), cost_sum: sum(rs.map(costMid)), cost_lo_sum: sum(rs.map((r) => r.cost_lo)), cost_hi_sum: sum(rs.map((r) => r.cost_hi)),
+      cost_p50: q(rs.map(costMid), 50), cost_n: rs.filter((r) => costMid(r) != null).length, cost_sum: sum(rs.map(costMid)), cost_lo_sum: sum(rs.map((r) => r.cost_lo)), cost_hi_sum: sum(rs.map((r) => r.cost_hi)),
       handoff_n: rs.filter((r) => r.handoff_calls != null).length,
       handoff_cost_p50: q(rs.filter((r) => r.handoff_calls != null).map((r) => r.handoff_cost), 50),
       handoff_wall_p50: q(rs.filter((r) => r.handoff_wall_ms).map((r) => r.handoff_wall_ms / 1000), 50),
@@ -292,6 +309,8 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
   for (const [name, [key, sel]] of Object.entries(POP)) {
     const t = { sessions: 0, user_turns: 0, calls: 0, uncached: 0, cache_read: 0, cache_write: 0, out: 0, cost: 0, wall_ms: 0, ...totals[key] };
     const rs = rows.filter(sel);
+    // A share whose compactions have no figure is unknown, not zero.
+    const known = (f) => !rs.length || rs.some((r) => f(r) != null);
     const cIn = sum(rs.map((r) => r.req_in_total)), cOut = sum(rs.map((r) => r.req_out)), cCost = sum(rs.map(costMid));
     const cWall = sum(rs.map((r) => r.wall_ms)), hCost = sum(rs.map((r) => r.handoff_cost)), hWall = sum(rs.map((r) => r.handoff_wall_ms));
     const callsIn = t.uncached + t.cache_read + t.cache_write;
@@ -299,12 +318,12 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
       compactions: rs.length, sessions: t.sessions, sessions_with_compaction: new Set(rs.map((r) => r.session)).size,
       agent_turns: t.user_turns, model_calls: t.calls,
       per_100_turns: t.user_turns ? (100 * rs.length) / t.user_turns : null, per_1000_calls: t.calls ? (1000 * rs.length) / t.calls : null,
-      input_share: callsIn ? cIn / (callsIn + cIn) : null, output_share: t.out ? cOut / (t.out + cOut) : null,
-      cost_share: t.cost ? cCost / (t.cost + cCost) : null, compaction_cost: cCost, calls_cost: t.cost,
-      cost_share_with_handoff: t.cost ? (cCost + hCost) / (t.cost + cCost) : null,
-      time_share: t.wall_ms ? cWall / (t.wall_ms + cWall) : null, compaction_wall_h: cWall / 3.6e6, calls_wall_h: t.wall_ms / 3.6e6,
-      time_share_with_handoff: t.wall_ms ? (cWall + hWall) / (t.wall_ms + cWall) : null,
-      timed_rows: rs.filter((r) => r.wall_ms).length,
+      input_share: callsIn && known((r) => r.req_in_total) ? cIn / (callsIn + cIn) : null, output_share: t.out && known((r) => r.req_out) ? cOut / (t.out + cOut) : null,
+      cost_share: t.cost && known(costMid) ? cCost / (t.cost + cCost) : null, compaction_cost: cCost, calls_cost: t.cost,
+      cost_share_with_handoff: t.cost && known(costMid) ? (cCost + hCost) / (t.cost + cCost) : null,
+      time_share: t.wall_ms && known((r) => r.wall_ms) ? cWall / (t.wall_ms + cWall) : null, compaction_wall_h: cWall / 3.6e6, calls_wall_h: t.wall_ms / 3.6e6,
+      time_share_with_handoff: t.wall_ms && known((r) => r.wall_ms) ? (cWall + hWall) / (t.wall_ms + cWall) : null,
+      token_rows: rs.filter((r) => r.req_out != null).length, cost_rows: rs.filter((r) => costMid(r) != null).length, timed_rows: rs.filter((r) => r.wall_ms).length,
     };
   }
 
@@ -319,19 +338,6 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
       wall_vs_input: { intercept_s: f1.b[0], s_per_1k_in: f1.b[1], r2: f1.r2 },
       wall_vs_input_output: { intercept_s: f2.b[0], s_per_1k_in: f2.b[1], s_per_1k_out: f2.b[2], r2: f2.r2 },
       spearman_input: spearman(xin, y), spearman_output: spearman(xout, y), input_range_k: [Math.min(...xin), Math.max(...xin)],
-    };
-  }
-
-  // Same model, two harnesses: pi native vs Claude Code on Opus 5.5.
-  stats.same_model = {};
-  for (const [name, sel] of [
-    ["pi native, Opus 5.5", (r) => r.method === "pi-native-summary" && String(r.model).includes("opus-5-5")],
-    ["claude code, Opus 5.5", (r) => r.harness === "claude-code" && String(r.model).includes("opus-5-5")],
-  ]) {
-    const rs = rows.filter((r) => sel(r) && r.wall_ms);
-    stats.same_model[name] = {
-      n: rs.length, ctx_pre_p50: q(rs.map((r) => r.ctx_pre), 50), wall_p50: q(rs.map((r) => r.wall_ms / 1000), 50),
-      out_p50: q(rs.map((r) => r.req_out), 50), cost_p50: q(rs.map((r) => r.cost), 50), ctx_next_p50: q(rs.map((r) => r.ctx_next), 50),
     };
   }
 
@@ -370,7 +376,7 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
     fac.unified_points = pts.map((p) => [round1(p[0]), round1(p[1]), p[2]]);
   }
   // nth compaction in a session.
-  const NTH = { "codex-remote": "codex", "pi-blackmagic": "pi blackmagic", "pi-native-summary": "pi native summary", "cc-summary": "claude code" };
+  const NTH = { "codex-remote": "codex", "pi-blackmagic": "pi blackmagic", "pi-native-summary": "pi native summary", "cc-summary": "claude code", "roam-own-turn": "pi roam", "roam-summarizer": "pi roam", "roam-writer-not-recorded": "pi roam" };
   const bySession = groupBy([...rows].sort((a, b) => a.t - b.t), (r) => `${r.harness}|${r.session}`);
   const nth = {};
   for (const rs of bySession.values()) rs.forEach((r, i) => ((nth[NTH[r.method]] ??= {})[Math.min(i + 1, 4)] ??= []).push(r));
@@ -378,14 +384,6 @@ export function compactionStats(rows, { totals, ordinaryDecode }) {
     n: rs.length, out_p50: q(rs.map((r) => r.req_out), 50), ctx_next_p50: q(rs.filter((r) => r.applied).map((r) => r.ctx_next), 50),
   }]))]));
   fac.per_session = [...bySession.values()].map((rs) => rs.length).sort((a, b) => b - a);
-  // Day-to-day speed of the most common model.
-  const day = groupBy(rows.filter((r) => r.harness === "codex" && bm(r.model) === "gpt-6.1-sol" && tps(r)), (r) => r.iso.slice(0, 10));
-  fac.sol_by_day = Object.fromEntries([...day].sort().filter(([, v]) => v.length >= 3).map(([d, v]) => [d, { n: v.length, tps_p50: median(v.map(tps)) }]));
-  fac.out_vs_ctx_rho = {};
-  for (const m of ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-luna", "claude-opus-5-5"]) {
-    const rs = rows.filter((r) => bm(r.model) === m && r.req_out && r.ctx_pre);
-    fac.out_vs_ctx_rho[m] = { n: rs.length, rho: rs.length > 2 ? spearman(rs.map((r) => r.ctx_pre), rs.map((r) => r.req_out)) : null };
-  }
   return stats;
 }
 
@@ -402,8 +400,11 @@ export function analyzeCompaction(data, resolve) {
     const h = HARNESS[c.source] ?? c.source;
     for (const [k, n] of Object.entries(c.excluded ?? {})) if (n) bump(dropped, `${h}: ${k} files`, n);
     if (c.copies) bump(dropped, `${h}: copies of records in another session file`, c.copies);
+    if (c.skipped?.compactionsWithoutSummary) bump(dropped, `${h}: compactions that ended without a summary (failed, stopped, or nothing to do; whole sessions)`, c.skipped.compactionsWithoutSummary);
     if (c.skipped?.inheritedCompaction) bump(dropped, `${h}: compactions inherited by a forked thread`, c.skipped.inheritedCompaction);
   }
   stats.dropped = dropped;
+  stats.order = ORDER;
+  stats.limits = limits(data.coverage, ["compaction", "spend"]);
   return { kind: "trace-analytics/compaction", stats, rows, totals: totals.totals, ordinaryDecode: totals.ordinaryDecode };
 }

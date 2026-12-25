@@ -57,6 +57,8 @@ harness logs → sources → normalized records → analytics → findings → r
   may call shared analytics; it must not maintain a second set of formulas.
 - **Wiring** belongs in `src/pipeline.mjs` and the entry points. Keep study logic
   inside its owning layer so the three layers can evolve independently.
+- **The Pi Roam plugin** in `roam/` is an entry point: it runs the study command and
+  shows its page. It holds no formula, parser, or chart.
 - **Experiments** belong in `research/<study>/`: plans, orchestration, prompts,
   controls, judging criteria, and reproduction instructions. Move reusable
   harness parsing into sources; keep experiment-specific treatments in research.

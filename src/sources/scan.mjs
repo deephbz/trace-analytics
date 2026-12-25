@@ -14,6 +14,8 @@
 // or a patch { kind: "patch", of: "call" | "compaction", id, set: {fields} } for a record
 // emitted earlier from the same file. Records already emitted are never rewritten, so a
 // later fact about them (stream timing, a summary's length) arrives as a patch.
+// An adapter whose files are no appended lines gives read(path, emit) -> state instead of
+// init and line, and is read whole on each change; stat(path) then says what counts as one.
 // list() may set `excluded` on the returned array: { reason: file count }.
 
 import { createHash } from "node:crypto";
@@ -101,13 +103,22 @@ export async function scan(adapter, { sinceMs, cacheDir = CACHE_DIR, useCache = 
   await Promise.all(
     Array.from({ length: 8 }, async () => {
       for (let path; (path = queue.shift()); ) {
-        const st = await stat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+        const st = await (adapter.stat ?? stat)(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
         if (!st || st.mtimeMs < sinceMs) continue;
         stats.inWindow++;
         current.add(path);
         let e = index.files[path];
         if (e && e.size === st.size && e.mtimeMs === st.mtimeMs) {
           stats.reused++;
+          continue;
+        }
+        if (adapter.read) {
+          const records = [];
+          const state = await adapter.read(path, (r) => records.push(r));
+          index.files[path] = { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, records, state };
+          stats.full++;
+          stats.bytes += st.size;
+          dirty = true;
           continue;
         }
         const fh = await open(path, "r");

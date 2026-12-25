@@ -72,3 +72,9 @@ export function spearman(x, y) {
   };
   return pearson(rank(x), rank(y));
 }
+
+/** At most `max` items, evenly spaced in order, the first included. */
+export function thin(items, max) {
+  const step = items.length / max;
+  return step <= 1 ? items : Array.from({ length: max }, (_, k) => items[Math.floor(k * step)]);
+}
