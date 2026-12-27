@@ -121,7 +121,11 @@ async function framed(request: HttpRequest, ctx: Ctx): Promise<HttpResponse> {
 		if (isChordError(error) && error.code === "forbidden") return { kind: "error", status: 403 };
 		throw error;
 	}
-	const page = await (await ctx.get(Results, {})).page({ pick: pick as { study: Study; window: Window }, until: until as EpochMs }, ctx);
+	const page = await (await ctx.get(Results, {})).page({ pick: pick as { study: Study; window: Window }, until: until as EpochMs }, ctx).catch((error: unknown) => {
+		// The reader left while the page was read: nobody waits for the answer.
+		if (ctx.abortSignal?.aborted) return null;
+		throw error;
+	});
 	if (page === null) return { kind: "error", status: 404 };
 	const ancestors = request.framer === undefined ? "'self'" : `'self' ${request.framer}`;
 	return {

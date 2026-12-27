@@ -1,5 +1,7 @@
 {
 	"extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
-	"compilerOptions": { "customConditions": ["source"] },
-	"include": ["**/*.ts", "**/*.tsx"]
+	"include": [
+		"**/*.ts",
+		"**/*.tsx"
+	]
 }
