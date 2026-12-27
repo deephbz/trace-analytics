@@ -6,7 +6,7 @@
 	inline-size: 100%;
 	box-sizing: border-box;
 	min-block-size: var(--semantic-dimension-size-medium);
-	padding-inline: 0.75rem 0.5rem;
+	padding-inline: 1rem 0.5rem;
 	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-primary);
@@ -14,6 +14,8 @@
 }
 .row svg {
 	flex: none;
+	inline-size: 1rem;
+	block-size: 1rem;
 }
 @media (hover: hover) {
 	.row:hover {
@@ -22,4 +24,8 @@
 }
 .row:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+[data-coding-drawer-kept] .row {
+	min-block-size: 2.5rem;
+	padding-inline-start: 0.6875rem;
 }
