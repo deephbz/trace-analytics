@@ -37,7 +37,7 @@ Pi Roam 1.11 or newer. The repository is the plugin source: the root `package.js
 pi-roam plugin install <this repository or a checkout of it>
 ```
 
-Open it with ⌘K, "Open Studies", or with its button at the top of the Coding app's rail.
+Open it with ⌘K, "Open Studies", or with its row at the top of the Coding app's sidebar.
 
 ## Develop
 
