@@ -1,0 +1,25 @@
+/* The app's row in Coding's rail, in line with New and Search above it. */
+.row {
+	display: flex;
+	align-items: center;
+	gap: 0.625rem;
+	inline-size: 100%;
+	box-sizing: border-box;
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding-inline: 0.75rem 0.5rem;
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-primary);
+	text-decoration: none;
+}
+.row svg {
+	flex: none;
+}
+@media (hover: hover) {
+	.row:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+.row:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}

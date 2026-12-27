@@ -191,7 +191,8 @@ let sel = 0, added = {}, lastPoll = null, pollFailed = false;
 function head() {
   const live = REPORT ? " · written snapshot" : " · live window";
   const by = R.sources.map((s) => `${s.adapter} ${s.calls.toLocaleString()}`).join(", ");
-  $("head").textContent = `${R.window.since.slice(0,16)} → ${R.window.until.slice(0,16)} UTC · ${R.source.calls.toLocaleString()} calls (${by}) · code ${R.codeVersion}${live}`;
+  const none = R.source.calls === 0 ? "No model calls with timing in this window yet: nothing to measure. " : "";
+  $("head").textContent = `${none}${R.window.since.slice(0,16)} → ${R.window.until.slice(0,16)} UTC · ${R.source.calls.toLocaleString()} calls (${by}) · code ${R.codeVersion}${live}`;
 }
 
 function liveStatus() {
