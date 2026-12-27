@@ -16,15 +16,13 @@ trace-analytics compaction ──► compactions.jsonl   one row per compaction
 Run from the repository root:
 
 ```sh
-node bin/trace-analytics.mjs compaction 2026-09-13T10:08:20Z 2026-10-11T10:08:20Z --out results/compaction/current
+node bin/trace-analytics.mjs compaction 2026-09-01T00:00:00Z 2026-09-29T00:00:00Z --out results/compaction/current
 ```
 
 The derivations live in `src/analytics/compaction.mjs`; the record fields they
 read are defined in `src/record.mjs`. The outputs hold per-session rows from
 private logs, so they are generated locally and ignored by git. The page
-renders any window and holds no findings. The narrative page written for
-2026-09-13T10:08Z to 2026-10-11T10:08Z is in git:
-`git show 0ef3b1b:src/reports/compaction/page.html`.
+renders any window and holds no findings.
 
 ## Sources and field semantics
 

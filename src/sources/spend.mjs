@@ -5,9 +5,9 @@
 //   any history     ── assistant entries ──► responses, failed attempts                 (what entries hold)
 //   Team, any total ── sum of members ──► covers only what every member covers; `mixed` says it differs
 //
-// History coverage, checked on 2026-10-25 against 2,076 local Pi logs (counts only): failed attempts stay
-// as assistant entries with stopReason "error" (2,906 in 450 logs), retries included; the Pi log keeps no
-// extension model calls; 339 compaction entries carry a price the Session reader does not read. Durable
+// History coverage in Pi logs: failed attempts stay
+// as assistant entries with stopReason "error", retries included; the Pi log keeps no
+// extension model calls; compaction entries carry a price the Session reader does not read. Durable
 // history keeps failed runs as stop:'error' entries; its compaction entries carry no usage.
 //
 // Coverage travels with every figure, so a reader never compares two rules as one number. Inherited
