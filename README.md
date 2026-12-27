@@ -184,8 +184,8 @@ Each adapter's header comment holds its rules. Points that cross adapters:
 - **Incremental scan.** Agents append to session files, so `scan.mjs` reads only
   the bytes written since the last run, with the adapter's saved state. The cache
   (`~/.cache/trace-analytics/<adapter>.json`) is keyed by a hash of the code, so a code
-  change rebuilds it. Warm: 0.3 s for 14 days (76k calls). A Pi Roam store is read
-  whole when it changed: 20 stores with 62,000 entries take 1.1 s.
+  change rebuilds it. A warm run takes well under a second. A Pi Roam store is read
+  whole when it changed: about a second for many.
 
 Known limits:
 
